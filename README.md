@@ -29,4 +29,16 @@ The initial Minimum Viable Product (MVP) focuses on **Python REST applications**
 
 ## Current Development Status
 
-**Foundation setup:** Initial repository structure, Python virtual environment, and project metadata (`pyproject.toml`) are established. Application logic and dependencies have not been implemented yet.
+- **M1 (Foundation & API Skeleton):** Minimal FastAPI app (`GET /health`), configuration management, and URL/IP safety foundation.
+- **M2 (Deterministic HTTP Verification Runner):** Connection-pinned HTTP sequence executor (`httpx`/`httpcore`), variable substitution/extraction, response/deadline limits, and secret-safe `ExecutionTrace` redaction.
+- **M3 (Requirement Intelligence):** Provider-neutral LLM abstraction (local `OllamaProvider`), deterministic sectionization, grounded requirement extraction, provenance tracking, and immutable clarification lifecycle.
+- **Planned (M4–M6):** Independent Verification Oracle (M4), static Code Intelligence (M5), and StateFlow Intelligence (M6).
+
+## Requirement Intelligence (M3)
+
+- **Purpose:** Convert the user's original plain-text or Markdown requirements into structured `ExpectedBehaviourSpec` models without reading or being influenced by candidate application code.
+- **Pipeline:** Normalize line endings → compute SHA-256 hashes (exact original + normalized) → sectionize Markdown/plain text → extract candidate atomic requirements via `LLMProvider` → resolve section-scoped `SourceSpan`s → run deterministic `validate_spec` → optionally apply user answers via `apply_clarifications`.
+- **Provenance Classifications:** Every claim is tagged as `EXPLICIT`, `INFERRED`, `UNSPECIFIED`, `CONFLICTING`, or `CLARIFIED`. Only `EXPLICIT` (with a verified `SourceSpan`) and user-`CLARIFIED` claims are authoritative; `INFERRED` claims never silently authorize `CLEAR` status.
+- **Source-Grounding Limitations:** Substring matching proves only that an excerpt occurs at the referenced character/line offsets; it does **not** prove semantic entailment. Repeated identical excerpts within a single section are rejected as ambiguous.
+- **Clarification Lifecycle:** `apply_clarifications` records `ClarificationRecord` history and promotes only targeted claims without mutating the original specification or source hashes.
+- **Local LLM Provider Strategy:** `OllamaProvider` targets explicit local loopback IP endpoints (`127.0.0.1` / `::1`) via `httpx`. `allow_cloud_fallback` is disabled by default so local specifications are never silently routed to cloud providers.
