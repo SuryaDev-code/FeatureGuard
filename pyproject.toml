@@ -8,7 +8,15 @@ version = "0.1.0"
 description = "An independent AI-powered framework for requirement traceability, adversarial testing, and stateful functional verification of AI-generated software."
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "fastapi>=0.166.0",
+    "uvicorn>=0.56.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "httpx2>=2.18.1",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
