@@ -59,6 +59,7 @@ class StepObservation:
     latency_ms: float = 0.0
     extracted_vars: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    status_matched: bool | None = None
 
 
 @dataclass
@@ -67,3 +68,5 @@ class ExecutionTrace:
 
     sequence_id: str
     observations: list[StepObservation] = field(default_factory=list)
+    aborted: bool = False
+    abort_reason: str | None = None

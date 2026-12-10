@@ -1,13 +1,19 @@
-"""Initial target URL validation layer for FeatureGuard.
+"""Target URL, IP classification, and DNS resolution safety layer for FeatureGuard.
 
-Note: This module performs syntactic and IP-literal validation only.
-It does NOT perform DNS resolution, DNS rebinding protection, redirect
-validation, or connection-time IP enforcement; those controls belong in
-the HTTP runner milestone.
+Note:
+    This module provides syntactic URL validation, deterministic IP-range
+    classification, and pre-connection DNS resolution validation.
+    Socket-level connection pinning for ``httpx`` is not implemented here because
+    ``httpx.HTTPTransport`` (0.29.0) does not expose a public ``network_backend``
+    parameter; see the runner design for transport-level pinning options.
 """
 
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from enum import StrEnum
 import ipaddress
 import re
+import socket
 from urllib.parse import urlsplit
 
 
@@ -29,17 +35,141 @@ _METADATA_IPS = frozenset(
     }
 )
 
+_ALLOWED_PRIVATE_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
 _HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _NUMERIC_OR_HEX_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]+)$")
 
+DNSResolver = Callable[[str, int], Iterable[str]]
+
 
 class TargetURLValidationError(ValueError):
-    """Raised when a target application URL fails safety validation."""
+    """Raised when a target application URL or resolved address fails safety validation."""
+
+
+class DNSResolutionError(TargetURLValidationError):
+    """Raised when DNS resolution fails or returns unusable results."""
+
+
+class IPClassification(StrEnum):
+    """Deterministic IP address safety categories."""
+
+    PUBLIC = "public"
+    PRIVATE = "private"
+    LOOPBACK = "loopback"
+    LINK_LOCAL = "link_local"
+    UNSPECIFIED = "unspecified"
+    MULTICAST = "multicast"
+    RESERVED = "reserved"
+    METADATA = "metadata"
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    """Validated target endpoint with resolved IP candidates and preserved hostname."""
+
+    original_url: str
+    scheme: str
+    hostname: str
+    port: int
+    resolved_ips: tuple[str, ...]
+    selected_ip: str
+    host_header: str
+
+
+def _parse_ip(value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if isinstance(value, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+        ip = value
+    elif isinstance(value, str):
+        if "%" in value:
+            raise TargetURLValidationError(f"IP address {value!r} must not contain a zone ID.")
+        try:
+            ip = ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise TargetURLValidationError(f"Invalid IP address {value!r}.") from exc
+    else:
+        raise TargetURLValidationError(f"Invalid IP address type {type(value).__name__}.")
+
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def classify_ip_address(
+    value: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> IPClassification:
+    """Classify an IPv4 or IPv6 address deterministically using ipaddress."""
+    ip = _parse_ip(value)
+
+    if ip in _METADATA_IPS:
+        return IPClassification.METADATA
+    if ip.is_link_local:
+        return IPClassification.LINK_LOCAL
+    # Check loopback before is_reserved because Python's ipaddress marks ::1 as reserved.
+    if ip.is_loopback:
+        return IPClassification.LOOPBACK
+    if ip.is_unspecified:
+        return IPClassification.UNSPECIFIED
+    if ip.is_multicast:
+        return IPClassification.MULTICAST
+    if ip.is_reserved:
+        return IPClassification.RESERVED
+    if any(ip in network for network in _ALLOWED_PRIVATE_NETWORKS):
+        return IPClassification.PRIVATE
+    if not ip.is_global or ip.is_private:
+        return IPClassification.RESERVED
+    return IPClassification.PUBLIC
+
+
+def validate_ip_address(
+    value: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_private_network: bool = False,
+    allow_loopback: bool = True,
+) -> IPClassification:
+    """Validate an IP address against the unified FeatureGuard IP safety policy."""
+    ip = _parse_ip(value)
+    classification = classify_ip_address(ip)
+
+    if classification is IPClassification.METADATA:
+        raise TargetURLValidationError(
+            f"Target IP {ip} is a known cloud metadata address and is not allowed."
+        )
+    if classification is IPClassification.LINK_LOCAL:
+        raise TargetURLValidationError(
+            f"Target IP {ip} is a link-local address and is not allowed."
+        )
+    if classification in (
+        IPClassification.UNSPECIFIED,
+        IPClassification.MULTICAST,
+        IPClassification.RESERVED,
+    ):
+        raise TargetURLValidationError(
+            f"Target IP {ip} is in a {classification.value} range and is not allowed."
+        )
+    if classification is IPClassification.LOOPBACK:
+        if not allow_loopback:
+            raise TargetURLValidationError(
+                f"Target IP {ip} is a loopback address and allow_loopback is False."
+            )
+        return classification
+    if classification is IPClassification.PRIVATE:
+        if not allow_private_network:
+            raise TargetURLValidationError(
+                f"Target IP {ip} is in a private network and allow_private_network is False."
+            )
+        return classification
+
+    return classification
 
 
 def _validate_port(netloc: str, parsed_port: int | None) -> None:
     """Validate that any port in netloc is well-formed and within 1..65535."""
-    # Reject empty trailing colon such as "http://example.com:" or "http://[::1]:"
     host_port = netloc.rsplit("@", 1)[-1]
     if host_port.startswith("["):
         closing = host_port.find("]")
@@ -57,44 +187,16 @@ def _validate_port(netloc: str, parsed_port: int | None) -> None:
         )
 
 
-def _validate_ip_address(
-    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
-    *,
-    allow_private_network: bool,
-) -> None:
-    """Validate an IP literal against metadata, link-local, loopback, and private rules."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-
-    if ip in _METADATA_IPS:
-        raise TargetURLValidationError(
-            f"Target IP {ip} is a known cloud metadata address and is not allowed."
-        )
-
-    if ip.is_link_local:
-        raise TargetURLValidationError(
-            f"Target IP {ip} is a link-local address and is not allowed."
-        )
-
-    if ip.is_loopback:
-        return
-
-    if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        raise TargetURLValidationError(
-            f"Target IP {ip} is in a reserved or non-routable range and is not allowed."
-        )
-
-    if ip.is_private and not allow_private_network:
-        raise TargetURLValidationError(
-            f"Target IP {ip} is in a private network and allow_private_network is False."
-        )
-
-
-def _validate_hostname(hostname: str) -> None:
-    """Validate a non-IP hostname syntactically and check metadata blocklist."""
+def _validate_hostname(hostname: str, *, allow_loopback: bool = True) -> None:
+    """Validate a non-IP hostname syntactically and check metadata/loopback rules."""
     if hostname in _METADATA_HOSTNAMES:
         raise TargetURLValidationError(
             f"Target hostname {hostname!r} is a known metadata hostname and is not allowed."
+        )
+
+    if not allow_loopback and (hostname == "localhost" or hostname.endswith(".localhost")):
+        raise TargetURLValidationError(
+            f"Target hostname {hostname!r} is a loopback hostname and allow_loopback is False."
         )
 
     if len(hostname) > 253:
@@ -106,20 +208,19 @@ def _validate_hostname(hostname: str) -> None:
             f"Target hostname {hostname!r} is malformed."
         )
 
-    # Reject alternative numeric IP forms (e.g. 2852039166, 0x7f000001, 0177.0.0.1, 127.1)
-    # and invalid all-numeric TLDs.
     if labels[-1].isdigit() or all(_NUMERIC_OR_HEX_LABEL_RE.match(label) for label in labels):
         raise TargetURLValidationError(
             f"Target hostname {hostname!r} appears to be a non-standard numeric IP representation."
         )
 
 
-def validate_target_url(url: str, allow_private_network: bool = False) -> str:
-    """Validate a target REST application URL for basic syntax and IP-literal safety.
-
-    Returns the stripped URL string if valid, or raises TargetURLValidationError
-    (a ValueError subclass) if validation fails.
-    """
+def validate_target_url(
+    url: str,
+    allow_private_network: bool = False,
+    *,
+    allow_loopback: bool = True,
+) -> str:
+    """Validate a target REST application URL for syntax and IP-literal safety."""
     if not isinstance(url, str) or not url.strip():
         raise TargetURLValidationError("Target URL must be a non-empty string.")
 
@@ -166,15 +267,118 @@ def validate_target_url(url: str, allow_private_network: bool = False) -> str:
     if not hostname:
         raise TargetURLValidationError("Target URL must include a valid hostname.")
 
-    # Reject IPv6 zone identifiers (e.g. fe80::1%eth0)
     if "%" in hostname:
         raise TargetURLValidationError("Target URL must not contain an IPv6 zone ID.")
 
     try:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
-        _validate_hostname(hostname)
+        _validate_hostname(hostname, allow_loopback=allow_loopback)
     else:
-        _validate_ip_address(ip, allow_private_network=allow_private_network)
+        validate_ip_address(
+            ip,
+            allow_private_network=allow_private_network,
+            allow_loopback=allow_loopback,
+        )
 
     return cleaned
+
+
+def default_dns_resolver(hostname: str, port: int) -> list[str]:
+    """Resolve hostname via socket.getaddrinfo and return unique IP strings in order."""
+    try:
+        records = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise DNSResolutionError(
+            f"DNS resolution failed for {hostname!r}: {exc}"
+        ) from exc
+
+    ips: list[str] = []
+    for record in records:
+        sockaddr = record[4]
+        if sockaddr:
+            ip_str = str(sockaddr[0])
+            if ip_str not in ips:
+                ips.append(ip_str)
+    return ips
+
+
+def _format_host_header(hostname: str, port: int, scheme: str, is_ip_literal: bool) -> str:
+    host_part = f"[{hostname}]" if (is_ip_literal and ":" in hostname) else hostname
+    default_port = 443 if scheme == "https" else 80
+    if port == default_port:
+        return host_part
+    return f"{host_part}:{port}"
+
+
+def resolve_and_validate_target(
+    url: str,
+    *,
+    allow_private_network: bool = False,
+    allow_loopback: bool = True,
+    resolver: DNSResolver | None = None,
+) -> ResolvedTarget:
+    """Validate target URL, resolve any hostname via DNS, and validate every IP."""
+    cleaned = validate_target_url(
+        url,
+        allow_private_network=allow_private_network,
+        allow_loopback=allow_loopback,
+    )
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    raw_hostname = (parsed.hostname or "").lower()
+    hostname = raw_hostname[:-1] if raw_hostname.endswith(".") else raw_hostname
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        active_resolver = resolver or default_dns_resolver
+        try:
+            raw_ips = list(active_resolver(hostname, port))
+        except DNSResolutionError:
+            raise
+        except Exception as exc:
+            raise DNSResolutionError(
+                f"DNS resolution failed for {hostname!r}: {exc}"
+            ) from exc
+
+        if not raw_ips:
+            raise DNSResolutionError(
+                f"DNS resolution returned no addresses for {hostname!r}."
+            )
+
+        validated_ips: list[str] = []
+        for raw_ip in raw_ips:
+            parsed_ip = _parse_ip(raw_ip)
+            validate_ip_address(
+                parsed_ip,
+                allow_private_network=allow_private_network,
+                allow_loopback=allow_loopback,
+            )
+            ip_text = str(parsed_ip)
+            if ip_text not in validated_ips:
+                validated_ips.append(ip_text)
+
+        host_header = _format_host_header(hostname, port, scheme, is_ip_literal=False)
+        return ResolvedTarget(
+            original_url=cleaned,
+            scheme=scheme,
+            hostname=hostname,
+            port=port,
+            resolved_ips=tuple(validated_ips),
+            selected_ip=validated_ips[0],
+            host_header=host_header,
+        )
+
+    normalized_ip = str(_parse_ip(ip_literal))
+    host_header = _format_host_header(hostname, port, scheme, is_ip_literal=True)
+    return ResolvedTarget(
+        original_url=cleaned,
+        scheme=scheme,
+        hostname=hostname,
+        port=port,
+        resolved_ips=(normalized_ip,),
+        selected_ip=normalized_ip,
+        host_header=host_header,
+    )

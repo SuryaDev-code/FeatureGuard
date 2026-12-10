@@ -111,12 +111,22 @@ class TestObservationAndTrace(unittest.TestCase):
         self.assertEqual(obs_a.latency_ms, 0.0)
         self.assertEqual(obs_a.extracted_vars, {})
         self.assertIsNone(obs_a.error)
+        self.assertIsNone(obs_a.status_matched)
 
         obs_a.extracted_vars["x"] = 1
         self.assertNotIn("x", obs_b.extracted_vars)
         self.assertEqual(obs_b.status_code, 500)
         self.assertEqual(obs_b.latency_ms, 14.5)
         self.assertEqual(obs_b.error, "Unexpected status 500")
+
+    def test_observation_status_matched_explicit(self) -> None:
+        obs = StepObservation(
+            step_id="s1",
+            request_summary="GET /health",
+            status_code=200,
+            status_matched=True,
+        )
+        self.assertTrue(obs.status_matched)
 
     def test_execution_trace_preserves_order_and_independent_lists(self) -> None:
         obs_1 = StepObservation(step_id="s1", request_summary="POST /items", status_code=201)
@@ -127,10 +137,21 @@ class TestObservationAndTrace(unittest.TestCase):
 
         self.assertEqual([o.step_id for o in trace_a.observations], ["s1", "s2"])
         self.assertEqual(trace_b.observations, [])
+        self.assertFalse(trace_a.aborted)
+        self.assertIsNone(trace_a.abort_reason)
 
         trace_b.observations.append(obs_1)
         self.assertEqual(len(trace_a.observations), 2)
         self.assertEqual(len(trace_b.observations), 1)
+
+    def test_execution_trace_aborted_explicit(self) -> None:
+        trace = ExecutionTrace(
+            sequence_id="seq-3",
+            aborted=True,
+            abort_reason="Connection refused",
+        )
+        self.assertTrue(trace.aborted)
+        self.assertEqual(trace.abort_reason, "Connection refused")
 
 
 if __name__ == "__main__":
