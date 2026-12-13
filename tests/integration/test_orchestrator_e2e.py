@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 
+from featureguard.llm.base import LLMRequest, LLMResponse, ProviderHealthResult
 from featureguard.oracle.models import (
     AssertionKind,
     ImplementationStatus,
@@ -17,9 +18,14 @@ from featureguard.oracle.models import (
 from featureguard.orchestrator import (
     OrchestrationLimits,
     OrchestrationRequest,
+    ProviderHealthStatus,
     StageStatus,
     WorkflowStatus,
     run_verification_workflow,
+)
+from featureguard.stateflow.enrichment import (
+    SemanticSupportStatus,
+    create_approval_record,
 )
 from featureguard.requirements.models import (
     AtomicRequirement,
@@ -314,6 +320,203 @@ class TestOrchestratorE2E(unittest.TestCase):
         self.assertEqual(code_stage.status, StageStatus.FAILED)
         assert res.verification_report is not None
         self.assertEqual(res.verification_report.overall_verdict, OracleVerdictKind.PASS)
+
+    def test_e2e_ai_enrichment_approval_and_oracle_execution(self) -> None:
+        from dataclasses import replace as dc_replace
+
+        spec, _, setup, bindings = _build_e2e_inputs()
+        enr_payload = {
+            "entities": [
+                {
+                    "entity_id": "E-prod",
+                    "name": "Product",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "entity_id": "E-ord",
+                    "name": "Order",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+            ],
+            "variables": [
+                {
+                    "var_id": "Product.inventory",
+                    "entity_name": "Product",
+                    "name": "inventory",
+                    "var_type": "integer",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "preconditions[0]", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "var_id": "Order.status",
+                    "entity_name": "Order",
+                    "name": "status",
+                    "var_type": "enum",
+                    "allowed_values": ["active", "cancelled"],
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "var_id": "Order.id",
+                    "entity_name": "Order",
+                    "name": "id",
+                    "var_type": "identifier",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+            ],
+            "transitions": [
+                {
+                    "transition_id": "T-buy",
+                    "name": "Purchase",
+                    "entity_name": "Order",
+                    "action_claim": {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"},
+                    "preconditions": [
+                        {
+                            "condition_id": "C-inv",
+                            "var_id": "Product.inventory",
+                            "operator": "gte",
+                            "expected_value": 1,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "preconditions[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "mutations": [
+                        {
+                            "mutation_id": "M-dec",
+                            "var_id": "Product.inventory",
+                            "operation": "decrement",
+                            "operand": 1,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        },
+                        {
+                            "mutation_id": "M-stat",
+                            "var_id": "Order.status",
+                            "operation": "set",
+                            "operand": "active",
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        },
+                    ],
+                    "lifecycle_effect": {
+                        "entity_name": "Order",
+                        "operation": "create",
+                        "id_var_id": "Order.id",
+                        "source_claim": {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"},
+                    },
+                    "expected_statuses": [
+                        {
+                            "status_code": 201,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "expected_observations": [
+                        {
+                            "kind": "json_field_equals",
+                            "json_path": "status",
+                            "expected": "active",
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                },
+                {
+                    "transition_id": "T-cancel",
+                    "name": "Cancel",
+                    "entity_name": "Order",
+                    "action_claim": {"requirement_id": "REQ-002", "claim_ref": "action", "provenance": "explicit"},
+                    "preconditions": [
+                        {
+                            "condition_id": "C-stat",
+                            "var_id": "Order.status",
+                            "operator": "eq",
+                            "expected_value": "active",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "preconditions[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "mutations": [
+                        {
+                            "mutation_id": "M-can",
+                            "var_id": "Order.status",
+                            "operation": "set",
+                            "operand": "cancelled",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "expected_observations": [
+                        {
+                            "kind": "json_field_equals",
+                            "json_path": "status",
+                            "expected": "cancelled",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                },
+            ],
+        }
+
+        class _FakeEnrichProvider:
+            def __init__(self) -> None:
+                self.health_calls = 0
+
+            def check_health(self) -> ProviderHealthResult:
+                self.health_calls += 1
+                return ProviderHealthResult("ollama", "fake-local", True, True, "ok")
+
+            def generate(self, request: LLMRequest) -> LLMResponse:
+                return LLMResponse(
+                    raw_text=json.dumps(enr_payload),
+                    provider="fake",
+                    model="fake-local",
+                    latency_ms=1.0,
+                )
+
+        # Step 1: Propose via orchestrator (with SupportsHealthCheck)
+        enrich_provider = _FakeEnrichProvider()
+        res_prop = run_verification_workflow(
+            OrchestrationRequest(
+                spec=spec,
+                enable_model_enrichment=True,
+                enrichment_provider=enrich_provider,
+            )
+        )
+        self.assertEqual(res_prop.status, WorkflowStatus.AWAITING_MODEL_REVIEW)
+        self.assertEqual(enrich_provider.health_calls, 1)
+        self.assertEqual(len(res_prop.provider_health_summaries), 1)
+        self.assertEqual(res_prop.provider_health_summaries[0].status, ProviderHealthStatus.HEALTHY)
+        assert res_prop.enrichment_result is not None
+        cand = res_prop.enrichment_result
+
+        # Step 2: Human review & explicit approval
+        confirmed = tuple(
+            dc_replace(a, semantic_support=SemanticSupportStatus.HUMAN_CONFIRMED_SUPPORTED)
+            for a in cand.element_assessments
+        )
+        reviewed_cand = dc_replace(cand, element_assessments=confirmed)
+        approval = create_approval_record(
+            cand, spec, approved=True, reviewer_id="alice", reviewed_assessments=confirmed
+        )
+
+        # Step 3: Approved execution against controlled HTTP server -> M4 PASS
+        with _ControlledAppServer() as srv:
+            res_done = run_verification_workflow(
+                OrchestrationRequest(
+                    spec=spec,
+                    enrichment_candidate=reviewed_cand,
+                    model_approval_record=approval,
+                    initial_setup=setup,
+                    action_bindings=bindings,
+                    target_base_url=srv.base_url,
+                )
+            )
+        self.assertEqual(res_done.status, WorkflowStatus.COMPLETED)
+        self.assertIs(res_done.model_approval_verified, True)
+        assert res_done.verification_report is not None
+        self.assertEqual(res_done.verification_report.overall_verdict, OracleVerdictKind.PASS)
         self.assertEqual(
             {r.requirement_id: r.implementation_status for r in res.verification_report.requirement_results},
             {"REQ-001": ImplementationStatus.IMPLEMENTED, "REQ-002": ImplementationStatus.IMPLEMENTED},
@@ -428,6 +631,203 @@ class TestOrchestratorE2E(unittest.TestCase):
         self.assertEqual(res.code_intel_summary.file_count, 1)
         assert res.verification_report is not None
         self.assertEqual(res.verification_report.overall_verdict, OracleVerdictKind.PASS)
+
+    def test_e2e_ai_enrichment_approval_and_oracle_execution(self) -> None:
+        from dataclasses import replace as dc_replace
+
+        spec, _, setup, bindings = _build_e2e_inputs()
+        enr_payload = {
+            "entities": [
+                {
+                    "entity_id": "E-prod",
+                    "name": "Product",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "entity_id": "E-ord",
+                    "name": "Order",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+            ],
+            "variables": [
+                {
+                    "var_id": "Product.inventory",
+                    "entity_name": "Product",
+                    "name": "inventory",
+                    "var_type": "integer",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "preconditions[0]", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "var_id": "Order.status",
+                    "entity_name": "Order",
+                    "name": "status",
+                    "var_type": "enum",
+                    "allowed_values": ["active", "cancelled"],
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"}
+                    ],
+                },
+                {
+                    "var_id": "Order.id",
+                    "entity_name": "Order",
+                    "name": "id",
+                    "var_type": "identifier",
+                    "source_claims": [
+                        {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"}
+                    ],
+                },
+            ],
+            "transitions": [
+                {
+                    "transition_id": "T-buy",
+                    "name": "Purchase",
+                    "entity_name": "Order",
+                    "action_claim": {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"},
+                    "preconditions": [
+                        {
+                            "condition_id": "C-inv",
+                            "var_id": "Product.inventory",
+                            "operator": "gte",
+                            "expected_value": 1,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "preconditions[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "mutations": [
+                        {
+                            "mutation_id": "M-dec",
+                            "var_id": "Product.inventory",
+                            "operation": "decrement",
+                            "operand": 1,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        },
+                        {
+                            "mutation_id": "M-stat",
+                            "var_id": "Order.status",
+                            "operation": "set",
+                            "operand": "active",
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        },
+                    ],
+                    "lifecycle_effect": {
+                        "entity_name": "Order",
+                        "operation": "create",
+                        "id_var_id": "Order.id",
+                        "source_claim": {"requirement_id": "REQ-001", "claim_ref": "action", "provenance": "explicit"},
+                    },
+                    "expected_statuses": [
+                        {
+                            "status_code": 201,
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "expected_observations": [
+                        {
+                            "kind": "json_field_equals",
+                            "json_path": "status",
+                            "expected": "active",
+                            "source_claim": {"requirement_id": "REQ-001", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                },
+                {
+                    "transition_id": "T-cancel",
+                    "name": "Cancel",
+                    "entity_name": "Order",
+                    "action_claim": {"requirement_id": "REQ-002", "claim_ref": "action", "provenance": "explicit"},
+                    "preconditions": [
+                        {
+                            "condition_id": "C-stat",
+                            "var_id": "Order.status",
+                            "operator": "eq",
+                            "expected_value": "active",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "preconditions[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "mutations": [
+                        {
+                            "mutation_id": "M-can",
+                            "var_id": "Order.status",
+                            "operation": "set",
+                            "operand": "cancelled",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                    "expected_observations": [
+                        {
+                            "kind": "json_field_equals",
+                            "json_path": "status",
+                            "expected": "cancelled",
+                            "source_claim": {"requirement_id": "REQ-002", "claim_ref": "expected_outcomes[0]", "provenance": "explicit"},
+                        }
+                    ],
+                },
+            ],
+        }
+
+        class _FakeEnrichProvider:
+            def __init__(self) -> None:
+                self.health_calls = 0
+
+            def check_health(self) -> ProviderHealthResult:
+                self.health_calls += 1
+                return ProviderHealthResult("ollama", "fake-local", True, True, "ok")
+
+            def generate(self, request: LLMRequest) -> LLMResponse:
+                return LLMResponse(
+                    raw_text=json.dumps(enr_payload),
+                    provider="fake",
+                    model="fake-local",
+                    latency_ms=1.0,
+                )
+
+        # Step 1: Propose via orchestrator (with SupportsHealthCheck)
+        enrich_provider = _FakeEnrichProvider()
+        res_prop = run_verification_workflow(
+            OrchestrationRequest(
+                spec=spec,
+                enable_model_enrichment=True,
+                enrichment_provider=enrich_provider,
+            )
+        )
+        self.assertEqual(res_prop.status, WorkflowStatus.AWAITING_MODEL_REVIEW)
+        self.assertEqual(enrich_provider.health_calls, 1)
+        self.assertEqual(len(res_prop.provider_health_summaries), 1)
+        self.assertEqual(res_prop.provider_health_summaries[0].status, ProviderHealthStatus.HEALTHY)
+        assert res_prop.enrichment_result is not None
+        cand = res_prop.enrichment_result
+
+        # Step 2: Human review & explicit approval
+        confirmed = tuple(
+            dc_replace(a, semantic_support=SemanticSupportStatus.HUMAN_CONFIRMED_SUPPORTED)
+            for a in cand.element_assessments
+        )
+        reviewed_cand = dc_replace(cand, element_assessments=confirmed)
+        approval = create_approval_record(
+            cand, spec, approved=True, reviewer_id="alice", reviewed_assessments=confirmed
+        )
+
+        # Step 3: Approved execution against controlled HTTP server -> M4 PASS
+        with _ControlledAppServer() as srv:
+            res_done = run_verification_workflow(
+                OrchestrationRequest(
+                    spec=spec,
+                    enrichment_candidate=reviewed_cand,
+                    model_approval_record=approval,
+                    initial_setup=setup,
+                    action_bindings=bindings,
+                    target_base_url=srv.base_url,
+                )
+            )
+        self.assertEqual(res_done.status, WorkflowStatus.COMPLETED)
+        self.assertIs(res_done.model_approval_verified, True)
+        assert res_done.verification_report is not None
+        self.assertEqual(res_done.verification_report.overall_verdict, OracleVerdictKind.PASS)
 
 
 if __name__ == "__main__":

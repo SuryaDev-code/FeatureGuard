@@ -1,0 +1,48 @@
+"""CLI command handlers (M8.3, M8.4 & M8.5)."""
+
+from featureguard.cli.commands.bindings import (
+    handle_bindings_import,
+    handle_bindings_show,
+)
+from featureguard.cli.commands.doctor import handle_doctor
+from featureguard.cli.commands.init import handle_init
+from featureguard.cli.commands.model import (
+    handle_model_approve,
+    handle_model_generate,
+    handle_model_inspect,
+)
+from featureguard.cli.commands.project import (
+    handle_project_info,
+    handle_project_validate,
+    resolve_project_path,
+)
+from featureguard.cli.commands.report import handle_report_export
+from featureguard.cli.commands.requirements import (
+    handle_requirements_analyze,
+    handle_requirements_list,
+    handle_requirements_review,
+    handle_requirements_show,
+)
+from featureguard.cli.commands.runs import handle_runs_list, handle_runs_show
+from featureguard.cli.commands.verify import handle_verify
+
+__all__ = [
+    "handle_bindings_import",
+    "handle_bindings_show",
+    "handle_doctor",
+    "handle_init",
+    "handle_model_approve",
+    "handle_model_generate",
+    "handle_model_inspect",
+    "handle_project_info",
+    "handle_project_validate",
+    "handle_report_export",
+    "handle_requirements_analyze",
+    "handle_requirements_list",
+    "handle_requirements_review",
+    "handle_requirements_show",
+    "handle_runs_list",
+    "handle_runs_show",
+    "handle_verify",
+    "resolve_project_path",
+]

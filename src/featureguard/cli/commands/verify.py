@@ -1,0 +1,194 @@
+"""Handler for `featureguard verify` (M8.5)."""
+
+import argparse
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from featureguard.cli.commands.project import resolve_project_path
+from featureguard.cli.errors import CLIError, ExitCode
+from featureguard.cli.output import OutputWriter
+from featureguard.services import ProjectService, VerificationService
+
+
+def _sanitize_target_url(url: str | None) -> str | None:
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    port = f":{parts.port}" if parts.port is not None else ""
+    path = parts.path or ""
+    if not parts.scheme or not host:
+        return "<invalid-url>"
+    return f"{parts.scheme}://{host}{port}{path}"
+
+
+def handle_verify(
+    args: argparse.Namespace,
+    *,
+    project_service: ProjectService,
+    verification_service: VerificationService,
+    output: OutputWriter,
+    provider_factory: Callable[[], Any] | None = None,
+    cwd: Path | None = None,
+) -> int:
+    """Execute unified verification workflow via VerificationService."""
+    project_path = resolve_project_path(
+        getattr(args, "global_project_path", None),
+        getattr(args, "sub_project_path", None),
+        required=True,
+        cwd=cwd,
+    )
+    assert project_path is not None
+
+    target_url: str | None = getattr(args, "target_url", None)
+    no_target = bool(getattr(args, "no_target", False))
+    if target_url is not None and no_target:
+        raise CLIError("Cannot pass both --target and --no-target.", ExitCode.INVALID_USAGE)
+
+    handle = project_service.open_project(project_path)
+    effective_url = None if no_target else (target_url or handle.config.target_base_url)
+    if not no_target and not effective_url:
+        raise CLIError(
+            "Target URL is required (pass --target <url> or --no-target).",
+            ExitCode.INVALID_USAGE,
+        )
+
+    spec_name: str = getattr(args, "spec_name", "spec") or "spec"
+    candidate_name: str = getattr(args, "candidate_name", "candidate_model") or "candidate_model"
+    approval_name: str = getattr(args, "approval_name", "approval") or "approval"
+    no_bindings = bool(getattr(args, "no_bindings", False))
+    bindings_name: str | None = None if no_bindings else (getattr(args, "bindings_name", "bindings") or "bindings")
+    setup_authorized = bool(getattr(args, "setup_authorized", False))
+    allow_private = True if getattr(args, "allow_private_network", False) else None
+    enable_explanation = bool(getattr(args, "explain", False))
+    run_name: str | None = getattr(args, "run_id", None)
+    overwrite = bool(getattr(args, "overwrite", False))
+    model_override: str | None = getattr(args, "model", None)
+
+    explainer_provider = None
+    if enable_explanation:
+        explainer_provider = (
+            provider_factory()
+            if provider_factory is not None
+            else project_service.build_local_provider(project_path, model=model_override)
+        )
+
+    record = verification_service.run_verification(
+        project_path,
+        spec_name=spec_name,
+        candidate_name=candidate_name,
+        approval_name=approval_name,
+        bindings_name=bindings_name,
+        setup_authorized=setup_authorized,
+        target_base_url=effective_url,
+        allow_private_network=allow_private,
+        enable_explanation=enable_explanation,
+        explainer_provider=explainer_provider,
+        run_name=run_name,
+        overwrite=overwrite,
+    )
+
+    safe_url = _sanitize_target_url(effective_url)
+    report = record.verification_report
+    overall_verdict = report.overall_verdict.value if report is not None else None
+    explanation_available = bool(
+        record.explanation_result is not None and record.explanation_result.explanation is not None
+    )
+
+    if output.json_mode:
+        output.emit_json(
+            {
+                "run_id": record.workflow_id,
+                "project_id": record.project_id,
+                "spec_id": record.spec_id,
+                "candidate_id": record.candidate_id,
+                "candidate_version": record.candidate_version,
+                "target_url": safe_url,
+                "status": record.status.value,
+                "model_approval_verified": record.model_approval_verified,
+                "overall_verdict": overall_verdict,
+                "requirement_results": (
+                    [
+                        {
+                            "requirement_id": req.requirement_id,
+                            "verdict": req.verdict.value,
+                            "implementation_status": req.implementation_status.value,
+                        }
+                        for req in report.requirement_results
+                    ]
+                    if report is not None
+                    else []
+                ),
+                "diagnostics": [
+                    {
+                        "code": d.code,
+                        "severity": d.severity.value,
+                        "module": d.module,
+                        "message": d.message,
+                    }
+                    for d in record.diagnostics
+                ],
+                "explanation_requested": record.explanation_requested,
+                "explanation_available": explanation_available,
+            }
+        )
+    else:
+        output.heading("Verification Summary")
+        output.field("Run ID", record.workflow_id)
+        output.field("Project ID", record.project_id)
+        output.field("Specification ID", record.spec_id or "(none)")
+        output.field(
+            "Candidate",
+            f"{record.candidate_id} (v{record.candidate_version})"
+            if record.candidate_id
+            else "(none)",
+        )
+        output.field("Target URL", safe_url or "(no-target)")
+        output.field("Workflow Status", record.status.value)
+        output.field("Model Approval Verified", record.model_approval_verified)
+
+        output.heading("AUTHORITATIVE VERIFICATION RESULTS (M4)")
+        if report is None:
+            output.status_line("warn", "No M4 verification report produced.")
+        else:
+            verdict_level = "ok" if report.overall_verdict.value == "pass" else "fail"
+            output.status_line(verdict_level, f"Overall Verdict: {report.overall_verdict.value}")
+            for req in report.requirement_results:
+                req_level = "ok" if req.verdict.value == "pass" else "fail"
+                output.status_line(
+                    req_level,
+                    f"{req.requirement_id}: verdict={req.verdict.value}, "
+                    f"status={req.implementation_status.value}",
+                )
+
+        if record.diagnostics:
+            output.heading("Diagnostics")
+            for diag in record.diagnostics:
+                level = "fail" if diag.severity.value == "error" else "warn"
+                output.status_line(level, f"[{diag.module}:{diag.code}] {diag.message}")
+
+        output.heading("AI-GENERATED EXPLANATION (Non-Authoritative)")
+        if explanation_available:
+            assert record.explanation_result is not None
+            assert record.explanation_result.explanation is not None
+            output.field("Summary", record.explanation_result.explanation.summary)
+        elif record.explanation_requested and record.explanation_result is not None:
+            output.status_line(
+                "warn",
+                f"Explanation unavailable ({record.explanation_result.diagnostic_code}): "
+                f"{record.explanation_result.message}",
+            )
+        else:
+            output.status_line("info", "Explanation not requested.")
+
+    if no_target and record.status.value == "compiled_no_target":
+        return int(ExitCode.OK)
+    if (
+        record.status.value == "completed"
+        and report is not None
+        and report.overall_verdict.value == "pass"
+    ):
+        return int(ExitCode.OK)
+    return int(ExitCode.GENERAL_FAILURE)

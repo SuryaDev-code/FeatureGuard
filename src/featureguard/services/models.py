@@ -1,0 +1,108 @@
+"""Immutable result contracts for FeatureGuard Application Services (M8.2)."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from types import MappingProxyType
+
+from featureguard.explainer.models import ExplanationResult
+from featureguard.llm.base import ProviderHealthResult
+from featureguard.oracle.models import VerificationReport
+from featureguard.orchestrator import (
+    OrchestrationDiagnostic,
+    ProviderHealthSummary,
+    StageSummary,
+    WorkflowStatus,
+)
+from featureguard.requirements.analyzer import RequirementAnalysisMetadata
+from featureguard.requirements.models import ExpectedBehaviourSpec
+from featureguard.stateflow.enrichment import (
+    ApprovalVerificationResult,
+    ModelApprovalRecord,
+    StateModelEnrichmentResult,
+)
+from featureguard.stateflow.validator import StateModelValidationResult
+
+
+DOMAIN_SERIALIZATION_VERSION = "1.0"
+
+
+@dataclass(frozen=True)
+class RequirementAnalysisServiceResult:
+    """Result of RequirementReviewService.analyze_requirements."""
+
+    spec_name: str
+    spec: ExpectedBehaviourSpec
+    metadata: RequirementAnalysisMetadata | None
+    clarification_needed: bool
+    unresolved_requirement_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CandidateModelServiceResult:
+    """Result of ModelReviewService candidate generation or modification."""
+
+    candidate_name: str
+    result: StateModelEnrichmentResult
+    validation: StateModelValidationResult | None
+
+
+@dataclass(frozen=True)
+class ApprovalServiceResult:
+    """Result of ModelReviewService.approve_candidate."""
+
+    approval_name: str
+    record: ModelApprovalRecord
+    verification: ApprovalVerificationResult
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """Persisted verification run record separating M4 report from M7.5B explanation."""
+
+    workflow_id: str
+    project_id: str
+    status: WorkflowStatus
+    spec_id: str | None = None
+    spec_hashes: tuple[str, str] | None = None
+    candidate_id: str | None = None
+    candidate_version: int | None = None
+    approval_fingerprint: str | None = None
+    model_approval_verified: bool | None = None
+    provider_health_summaries: tuple[ProviderHealthSummary, ...] = ()
+    stage_summaries: tuple[StageSummary, ...] = ()
+    verification_report: VerificationReport | None = None
+    explanation_requested: bool = False
+    explanation_result: ExplanationResult | None = None
+    diagnostics: tuple[OrchestrationDiagnostic, ...] = ()
+    recorded_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    schema_version: str = DOMAIN_SERIALIZATION_VERSION
+
+
+@dataclass(frozen=True)
+class DoctorCheckItem:
+    """Single diagnostic check reported by DoctorService."""
+
+    name: str
+    status: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class DoctorReport:
+    """Secret-safe operational and workspace diagnostic summary."""
+
+    healthy: bool
+    python_version: str
+    featureguard_version: str
+    supported_schemas: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    project_valid: bool | None = None
+    provider_health: ProviderHealthResult | None = None
+    checks: tuple[DoctorCheckItem, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "supported_schemas", MappingProxyType(dict(self.supported_schemas))
+        )

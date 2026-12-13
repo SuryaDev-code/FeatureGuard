@@ -9,6 +9,8 @@ from featureguard.safety import IPClassification, classify_ip_address, validate_
 
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024
+DEFAULT_MAX_RETRIES = 1
 SUPPORTED_PROVIDERS = frozenset({"ollama"})
 
 
@@ -43,6 +45,8 @@ class LLMConfig:
     base_url: str = DEFAULT_OLLAMA_BASE_URL
     timeout_s: float = 30.0
     allow_cloud_fallback: bool = False
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
+    max_retries: int = DEFAULT_MAX_RETRIES
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, str) or not self.provider.strip():
@@ -69,6 +73,20 @@ class LLMConfig:
             raise ValueError(
                 "Automatic cloud fallback is disabled and no cloud provider is supported."
             )
+
+        if (
+            isinstance(self.max_response_bytes, bool)
+            or not isinstance(self.max_response_bytes, int)
+            or self.max_response_bytes <= 0
+        ):
+            raise ValueError("max_response_bytes must be a positive integer.")
+
+        if (
+            isinstance(self.max_retries, bool)
+            or not isinstance(self.max_retries, int)
+            or self.max_retries < 0
+        ):
+            raise ValueError("max_retries must be a non-negative integer.")
 
         validated_url = _validate_local_ollama_url(self.base_url)
 

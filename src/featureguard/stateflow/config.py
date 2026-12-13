@@ -9,6 +9,12 @@ def _require_positive_int(name: str, value: object) -> int:
     return value
 
 
+def _require_bounded_retries(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 1):
+        raise ValueError(f"{name} must be 0 or 1.")
+    return value
+
+
 @dataclass(frozen=True)
 class StateFlowLimits:
     """Bounded resource limits for state modeling, scenario generation, and JSON values."""
@@ -23,6 +29,8 @@ class StateFlowLimits:
     max_variants_per_requirement: int = 4
     max_json_depth: int = 16
     max_json_collection_size: int = 256
+    max_enrichment_prompt_chars: int = 32_000
+    max_enrichment_retries: int = 1
 
     def __post_init__(self) -> None:
         _require_positive_int(
@@ -39,3 +47,7 @@ class StateFlowLimits:
         )
         _require_positive_int("max_json_depth", self.max_json_depth)
         _require_positive_int("max_json_collection_size", self.max_json_collection_size)
+        _require_positive_int(
+            "max_enrichment_prompt_chars", self.max_enrichment_prompt_chars
+        )
+        _require_bounded_retries("max_enrichment_retries", self.max_enrichment_retries)

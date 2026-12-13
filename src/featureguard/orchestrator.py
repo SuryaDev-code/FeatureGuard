@@ -16,7 +16,12 @@ from types import MappingProxyType
 from featureguard.code_intel.config import ScannerLimits
 from featureguard.code_intel.pipeline import analyze_codebase_with_traceability
 from featureguard.code_intel.scanner import CodeScanError
-from featureguard.llm.base import LLMProvider
+from featureguard.explainer import (
+    ExplanationResult,
+    VerificationExplanation,
+    explain_verification_report,
+)
+from featureguard.llm.base import LLMProvider, ProviderHealthResult, SupportsHealthCheck
 from featureguard.models import ExecutionTrace, TestSequence
 from featureguard.oracle.evaluator import evaluate_spec
 from featureguard.oracle.models import EvaluationContext, VerificationReport
@@ -39,6 +44,16 @@ from featureguard.stateflow.compiler import (
 )
 from featureguard.stateflow.config import StateFlowLimits
 from featureguard.stateflow.dependencies import build_dependency_graph
+from featureguard.stateflow.enrichment import (
+    DEFAULT_MAX_ENRICHMENT_RESPONSE_BYTES,
+    ApprovalVerificationStatus,
+    CandidateLifecycleState,
+    ModelApprovalRecord,
+    StateFlowEnrichmentError,
+    StateModelEnrichmentResult,
+    diagnose_approval_record,
+    enrich_state_model,
+)
 from featureguard.stateflow.generator import generate_scenarios
 from featureguard.stateflow.model_builder import build_state_model
 from featureguard.stateflow.models import (
@@ -57,6 +72,11 @@ class WorkflowStatus(StrEnum):
     COMPLETED = "completed"
     AWAITING_CLARIFICATION = "awaiting_clarification"
     AWAITING_MODEL_ENRICHMENT = "awaiting_model_enrichment"
+    ENRICHMENT_FAILED = "enrichment_failed"
+    AWAITING_MODEL_REVIEW = "awaiting_model_review"
+    AWAITING_MODEL_APPROVAL = "awaiting_model_approval"
+    INVALID_MODEL_APPROVAL = "invalid_model_approval"
+    STALE_MODEL_APPROVAL = "stale_model_approval"
     NO_AUTHORITATIVE_SCENARIOS = "no_authoritative_scenarios"
     AWAITING_MISSING_BINDINGS = "awaiting_missing_bindings"
     AWAITING_BINDING_APPROVAL = "awaiting_binding_approval"
@@ -76,6 +96,30 @@ class StageStatus(StrEnum):
     SKIPPED = "skipped"
     BLOCKED = "blocked"
     FAILED = "failed"
+
+
+class ProviderHealthStatus(StrEnum):
+    """Operational health status of an LLMProvider (never a verification verdict)."""
+
+    HEALTHY = "healthy"
+    UNSUPPORTED = "unsupported"
+    SERVER_UNREACHABLE = "server_unreachable"
+    MODEL_UNAVAILABLE = "model_unavailable"
+    CHECK_FAILED = "check_failed"
+
+
+@dataclass(frozen=True)
+class ProviderHealthSummary:
+    """Secret-safe operational summary of an optional provider health check."""
+
+    operation: str
+    provider_type: str
+    requested_model: str | None = None
+    health_check_supported: bool = False
+    status: ProviderHealthStatus = ProviderHealthStatus.UNSUPPORTED
+    server_reachable: bool | None = None
+    model_available: bool | None = None
+    diagnostic_code: str = "PROVIDER_HEALTH_UNSUPPORTED"
 
 
 @dataclass(frozen=True)
@@ -115,6 +159,13 @@ class OrchestrationRequest:
     include_diagnostic_scenarios: bool = False
     limits: OrchestrationLimits | None = None
     run_id: str | None = None
+    enrichment_provider: LLMProvider | None = None
+    enable_model_enrichment: bool = False
+    enrichment_candidate: StateModelEnrichmentResult | None = None
+    model_approval_record: ModelApprovalRecord | None = None
+    enrichment_max_response_bytes: int | None = None
+    enable_explanation: bool = False
+    explainer_provider: LLMProvider | None = None
 
     def __post_init__(self) -> None:
         if self.spec is None:
@@ -163,6 +214,40 @@ class OrchestrationRequest:
             raise ValueError("limits must be an OrchestrationLimits instance.")
         if self.run_id is not None and (not isinstance(self.run_id, str) or not self.run_id.strip()):
             raise ValueError("run_id must be a non-empty string when provided.")
+        if self.enrichment_provider is not None and not isinstance(
+            self.enrichment_provider, LLMProvider
+        ):
+            raise ValueError("enrichment_provider must implement LLMProvider.")
+        if not isinstance(self.enable_model_enrichment, bool):
+            raise ValueError("enable_model_enrichment must be a boolean.")
+        if self.enrichment_candidate is not None and not isinstance(
+            self.enrichment_candidate, StateModelEnrichmentResult
+        ):
+            raise ValueError("enrichment_candidate must be a StateModelEnrichmentResult instance.")
+        if self.model_approval_record is not None and not isinstance(
+            self.model_approval_record, ModelApprovalRecord
+        ):
+            raise ValueError("model_approval_record must be a ModelApprovalRecord instance.")
+        if self.state_model is not None and self.enrichment_candidate is not None:
+            raise ValueError(
+                "state_model and enrichment_candidate cannot both be supplied simultaneously."
+            )
+        if self.model_approval_record is not None and self.enrichment_candidate is None:
+            raise ValueError(
+                "model_approval_record requires enrichment_candidate to be supplied."
+            )
+        if self.enrichment_max_response_bytes is not None and (
+            isinstance(self.enrichment_max_response_bytes, bool)
+            or not isinstance(self.enrichment_max_response_bytes, int)
+            or self.enrichment_max_response_bytes <= 0
+        ):
+            raise ValueError("enrichment_max_response_bytes must be a positive integer.")
+        if not isinstance(self.enable_explanation, bool):
+            raise ValueError("enable_explanation must be a boolean.")
+        if self.explainer_provider is not None and not isinstance(
+            self.explainer_provider, LLMProvider
+        ):
+            raise ValueError("explainer_provider must implement LLMProvider.")
 
 
 @dataclass(frozen=True)
@@ -273,6 +358,13 @@ class OrchestrationResult:
     execution_summary: ExecutionSummary | None = None
     verification_report: VerificationReport | None = None
     diagnostics: tuple[OrchestrationDiagnostic, ...] = ()
+    enrichment_result: StateModelEnrichmentResult | None = None
+    model_approval_verified: bool | None = None
+    provider_health_summaries: tuple[ProviderHealthSummary, ...] = ()
+    spec: ExpectedBehaviourSpec | None = None
+    explanation_requested: bool = False
+    explanation_result: ExplanationResult | None = None
+    explanation: VerificationExplanation | None = None
 
 
 def _iter_bindings(
@@ -319,9 +411,17 @@ def _compute_workflow_id(
             f"setup_auth={request.setup_authorized}",
             f"clar_gate={request.require_clarifications_resolved}",
             f"diag={request.include_diagnostic_scenarios}",
+            f"enrich={request.enable_model_enrichment}",
             f"limits={limits.scanner.max_files}:{limits.stateflow.max_scenarios}:{limits.runner.max_steps_per_sequence}",
         ]
     )
+    if request.enrichment_candidate is not None:
+        parts.append(
+            f"cand={request.enrichment_candidate.candidate_id}:v{request.enrichment_candidate.candidate_version}:"
+            f"{request.enrichment_candidate.approval_fingerprint or 'none'}"
+        )
+    if request.model_approval_record is not None:
+        parts.append(f"approval={request.model_approval_record.approval_fingerprint}")
     digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
     return f"WF-{digest}"
 
@@ -389,6 +489,128 @@ def _build_compilation_summary(bundle: CompilationBundleResult) -> CompilationSu
     )
 
 
+def _check_provider_health(
+    provider: LLMProvider,
+    operation: str,
+    cache: dict[int, tuple[LLMProvider, ProviderHealthSummary, bool, str]],
+) -> tuple[ProviderHealthSummary, bool, str]:
+    """Run optional SupportsHealthCheck safely, caching per distinct provider instance."""
+    key = id(provider)
+    if key in cache and cache[key][0] is provider:
+        _, cached_summary, cached_proceed, cached_msg = cache[key]
+        reused = ProviderHealthSummary(
+            operation=operation,
+            provider_type=cached_summary.provider_type,
+            requested_model=cached_summary.requested_model,
+            health_check_supported=cached_summary.health_check_supported,
+            status=cached_summary.status,
+            server_reachable=cached_summary.server_reachable,
+            model_available=cached_summary.model_available,
+            diagnostic_code=cached_summary.diagnostic_code,
+        )
+        return reused, cached_proceed, cached_msg
+
+    provider_type = type(provider).__name__
+    if not isinstance(provider, SupportsHealthCheck):
+        summary = ProviderHealthSummary(
+            operation=operation,
+            provider_type=provider_type,
+            requested_model=None,
+            health_check_supported=False,
+            status=ProviderHealthStatus.UNSUPPORTED,
+            server_reachable=None,
+            model_available=None,
+            diagnostic_code="PROVIDER_HEALTH_UNSUPPORTED",
+        )
+        msg = f"Provider {provider_type} does not implement SupportsHealthCheck; health unknown."
+        cache[key] = (provider, summary, True, msg)
+        return summary, True, msg
+
+    try:
+        health = provider.check_health()
+    except Exception as exc:
+        summary = ProviderHealthSummary(
+            operation=operation,
+            provider_type=provider_type,
+            requested_model=None,
+            health_check_supported=True,
+            status=ProviderHealthStatus.CHECK_FAILED,
+            server_reachable=None,
+            model_available=None,
+            diagnostic_code="PROVIDER_HEALTH_CHECK_FAILED",
+        )
+        msg = f"Provider health check raised {type(exc).__name__}."
+        cache[key] = (provider, summary, False, msg)
+        return summary, False, msg
+
+    if (
+        not isinstance(health, ProviderHealthResult)
+        or not isinstance(health.provider, str)
+        or not isinstance(health.model, str)
+        or not isinstance(health.server_reachable, bool)
+        or not isinstance(health.model_available, bool)
+    ):
+        summary = ProviderHealthSummary(
+            operation=operation,
+            provider_type=provider_type,
+            requested_model=None,
+            health_check_supported=True,
+            status=ProviderHealthStatus.CHECK_FAILED,
+            server_reachable=None,
+            model_available=None,
+            diagnostic_code="PROVIDER_HEALTH_MALFORMED",
+        )
+        msg = "Provider health check returned a malformed result."
+        cache[key] = (provider, summary, False, msg)
+        return summary, False, msg
+
+    p_label = health.provider.strip() or provider_type
+    m_label = health.model.strip() or None
+    if not health.server_reachable:
+        summary = ProviderHealthSummary(
+            operation=operation,
+            provider_type=p_label,
+            requested_model=m_label,
+            health_check_supported=True,
+            status=ProviderHealthStatus.SERVER_UNREACHABLE,
+            server_reachable=False,
+            model_available=False,
+            diagnostic_code="PROVIDER_SERVER_UNREACHABLE",
+        )
+        msg = f"Provider service {p_label!r} is unreachable."
+        cache[key] = (provider, summary, False, msg)
+        return summary, False, msg
+
+    if not health.model_available:
+        summary = ProviderHealthSummary(
+            operation=operation,
+            provider_type=p_label,
+            requested_model=m_label,
+            health_check_supported=True,
+            status=ProviderHealthStatus.MODEL_UNAVAILABLE,
+            server_reachable=True,
+            model_available=False,
+            diagnostic_code="PROVIDER_MODEL_UNAVAILABLE",
+        )
+        msg = f"Requested model {m_label!r} is unavailable on provider {p_label!r}."
+        cache[key] = (provider, summary, False, msg)
+        return summary, False, msg
+
+    summary = ProviderHealthSummary(
+        operation=operation,
+        provider_type=p_label,
+        requested_model=m_label,
+        health_check_supported=True,
+        status=ProviderHealthStatus.HEALTHY,
+        server_reachable=True,
+        model_available=True,
+        diagnostic_code="PROVIDER_HEALTH_OK",
+    )
+    msg = f"Provider {p_label!r} and model {m_label!r} are healthy."
+    cache[key] = (provider, summary, True, msg)
+    return summary, True, msg
+
+
 def run_verification_workflow(
     request: OrchestrationRequest,
 ) -> OrchestrationResult:
@@ -399,6 +621,8 @@ def run_verification_workflow(
     limits = request.limits if request.limits is not None else OrchestrationLimits()
     stages: list[StageSummary] = []
     diags: list[OrchestrationDiagnostic] = []
+    health_summaries: list[ProviderHealthSummary] = []
+    health_cache: dict[int, tuple[LLMProvider, ProviderHealthSummary, bool, str]] = {}
 
     # 1. Validate target URL upfront when provided (never leak credentials in diagnostics)
     if request.target_base_url is not None:
@@ -452,6 +676,35 @@ def run_verification_workflow(
         else:
             assert request.requirements_text is not None
             assert request.llm_provider is not None
+            req_health, req_proceed, req_health_msg = _check_provider_health(
+                request.llm_provider, "requirements", health_cache
+            )
+            health_summaries.append(req_health)
+            if not req_proceed:
+                diags.append(
+                    OrchestrationDiagnostic(
+                        req_health.diagnostic_code,
+                        ValidationIssueSeverity.ERROR,
+                        "requirements",
+                        message=req_health_msg,
+                    )
+                )
+                stages.append(
+                    StageSummary(
+                        "requirements",
+                        StageStatus.FAILED,
+                        req_health_msg,
+                        (req_health.diagnostic_code,),
+                    )
+                )
+                wf_id = _compute_workflow_id(request, request.spec, request.state_model, limits)
+                return OrchestrationResult(
+                    workflow_id=wf_id,
+                    status=WorkflowStatus.FAILED,
+                    stage_summaries=tuple(stages),
+                    diagnostics=tuple(diags),
+                    provider_health_summaries=tuple(health_summaries),
+                )
             spec = analyze_requirements(
                 request.requirements_text,
                 request.llm_provider,
@@ -487,6 +740,7 @@ def run_verification_workflow(
             status=WorkflowStatus.FAILED,
             stage_summaries=tuple(stages),
             diagnostics=tuple(diags),
+            provider_health_summaries=tuple(health_summaries),
         )
     except Exception as exc:
         diags.append(
@@ -549,6 +803,8 @@ def run_verification_workflow(
             spec_hashes=spec_hashes,
             stage_summaries=tuple(stages),
             diagnostics=tuple(diags),
+            provider_health_summaries=tuple(health_summaries),
+            spec=spec,
         )
 
     # 4. Optional M5 Static Code Intelligence (advisory only)
@@ -621,9 +877,100 @@ def run_verification_workflow(
             StageSummary("code_intel", StageStatus.SKIPPED, "No candidate_root_path supplied.")
         )
 
-    # 5. M6 StateModel building / validation
+    # 5. Stage 5A: StateModel Selection, Enrichment Proposal, or Approval Gate
+    # Path A: Trusted legacy caller-supplied StateModel (not for AI-generated models).
+    # Path B: Explicit opt-in AI enrichment proposal (always halts for human review).
+    # Path C: Supplied AI-enriched candidate + ModelApprovalRecord (verified via diagnose_approval_record).
     model: StateModel
-    if request.state_model is not None:
+    enrichment_result_out: StateModelEnrichmentResult | None = None
+    approval_verified_out: bool | None = None
+
+    if request.enrichment_candidate is not None:
+        cand = request.enrichment_candidate
+        enrichment_result_out = cand
+        diag_res = diagnose_approval_record(
+            request.model_approval_record,
+            cand,
+            spec,
+            limits=limits.stateflow,
+        )
+        if not diag_res.is_valid:
+            approval_verified_out = False
+            if diag_res.status is ApprovalVerificationStatus.MISSING_RECORD:
+                if cand.lifecycle_state in {
+                    CandidateLifecycleState.INVALIDATED,
+                    CandidateLifecycleState.REJECTED,
+                    CandidateLifecycleState.MODIFIED,
+                } or cand.model is None:
+                    app_status = WorkflowStatus.INVALID_MODEL_APPROVAL
+                else:
+                    app_status = WorkflowStatus.AWAITING_MODEL_APPROVAL
+            elif diag_res.status in {
+                ApprovalVerificationStatus.CANDIDATE_ID_MISMATCH,
+                ApprovalVerificationStatus.CANDIDATE_VERSION_MISMATCH,
+                ApprovalVerificationStatus.PARENT_CANDIDATE_MISMATCH,
+                ApprovalVerificationStatus.SPEC_MISMATCH,
+                ApprovalVerificationStatus.LIMITS_MISMATCH,
+                ApprovalVerificationStatus.MODEL_HASH_MISMATCH,
+                ApprovalVerificationStatus.ASSESSMENT_HASH_MISMATCH,
+                ApprovalVerificationStatus.VERSION_MISMATCH,
+            }:
+                app_status = WorkflowStatus.STALE_MODEL_APPROVAL
+            else:
+                app_status = WorkflowStatus.INVALID_MODEL_APPROVAL
+
+            diags.append(
+                OrchestrationDiagnostic(
+                    diag_res.diagnostic_code,
+                    ValidationIssueSeverity.ERROR,
+                    "stateflow_approval",
+                    target_id=cand.candidate_id,
+                    message=diag_res.message,
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "model_approval_gate",
+                    StageStatus.BLOCKED,
+                    diag_res.message or f"Model approval failed ({diag_res.status.value}).",
+                    (diag_res.diagnostic_code,),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=app_status,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                diagnostics=tuple(diags),
+                enrichment_result=enrichment_result_out,
+                model_approval_verified=approval_verified_out,
+            )
+
+        assert cand.model is not None
+        approval_verified_out = True
+        model = cand.model
+        model_val = validate_state_model(model, spec=spec, limits=limits.stateflow)
+        for iss in model_val.issues:
+            diags.append(
+                OrchestrationDiagnostic(
+                    iss.code,
+                    iss.severity,
+                    "stateflow",
+                    target_id=iss.element_id,
+                    message=iss.message,
+                )
+            )
+        stages.append(
+            StageSummary(
+                "model_approval_gate",
+                StageStatus.SUCCEEDED,
+                f"Verified ModelApprovalRecord for candidate {cand.candidate_id} v{cand.candidate_version}.",
+            )
+        )
+    elif request.state_model is not None:
+        # Path A: Trusted legacy caller-supplied StateModel interface
         model = request.state_model
         model_val = validate_state_model(model, spec=spec, limits=limits.stateflow)
         for iss in model_val.issues:
@@ -636,6 +983,167 @@ def run_verification_workflow(
                     message=iss.message,
                 )
             )
+    elif request.enable_model_enrichment:
+        # Path B: Explicit opt-in AI enrichment proposal (never auto-approved)
+        active_enrichment_provider = (
+            request.enrichment_provider
+            if request.enrichment_provider is not None
+            else request.llm_provider
+        )
+        if active_enrichment_provider is None:
+            diags.append(
+                OrchestrationDiagnostic(
+                    "ENRICHMENT_PROVIDER_MISSING",
+                    ValidationIssueSeverity.ERROR,
+                    "stateflow_enrichment",
+                    message="enable_model_enrichment=True requires enrichment_provider or llm_provider.",
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "state_model_enrichment",
+                    StageStatus.FAILED,
+                    "No LLMProvider available for StateModel enrichment.",
+                    ("ENRICHMENT_PROVIDER_MISSING",),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=WorkflowStatus.ENRICHMENT_FAILED,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                diagnostics=tuple(diags),
+            )
+
+        enr_health, enr_proceed, enr_health_msg = _check_provider_health(
+            active_enrichment_provider, "stateflow_enrichment", health_cache
+        )
+        health_summaries.append(enr_health)
+        if not enr_proceed:
+            diags.append(
+                OrchestrationDiagnostic(
+                    enr_health.diagnostic_code,
+                    ValidationIssueSeverity.ERROR,
+                    "stateflow_enrichment",
+                    message=enr_health_msg,
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "state_model_enrichment",
+                    StageStatus.FAILED,
+                    enr_health_msg,
+                    (enr_health.diagnostic_code,),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=WorkflowStatus.ENRICHMENT_FAILED,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                diagnostics=tuple(diags),
+                provider_health_summaries=tuple(health_summaries),
+            )
+
+        max_resp = (
+            request.enrichment_max_response_bytes
+            if request.enrichment_max_response_bytes is not None
+            else DEFAULT_MAX_ENRICHMENT_RESPONSE_BYTES
+        )
+        try:
+            enr_res = enrich_state_model(
+                spec,
+                active_enrichment_provider,
+                limits=limits.stateflow,
+                max_response_bytes=max_resp,
+            )
+        except StateFlowEnrichmentError as exc:
+            diags.append(
+                OrchestrationDiagnostic(
+                    "ENRICHMENT_CONFIG_OR_INPUT_ERROR",
+                    ValidationIssueSeverity.ERROR,
+                    "stateflow_enrichment",
+                    message=str(exc),
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "state_model_enrichment",
+                    StageStatus.FAILED,
+                    "StateModel enrichment failed before or during invocation.",
+                    ("ENRICHMENT_CONFIG_OR_INPUT_ERROR",),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=WorkflowStatus.ENRICHMENT_FAILED,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                diagnostics=tuple(diags),
+                provider_health_summaries=tuple(health_summaries),
+            )
+
+        enrichment_result_out = enr_res
+        if (
+            enr_res.lifecycle_state is CandidateLifecycleState.INVALIDATED
+            or enr_res.model is None
+        ):
+            for err_msg in enr_res.diagnostics:
+                diags.append(
+                    OrchestrationDiagnostic(
+                        "ENRICHMENT_FAILED",
+                        ValidationIssueSeverity.ERROR,
+                        "stateflow_enrichment",
+                        target_id=enr_res.candidate_id,
+                        message=err_msg,
+                    )
+                )
+            stages.append(
+                StageSummary(
+                    "state_model_enrichment",
+                    StageStatus.FAILED,
+                    "AI StateModel enrichment failed closed.",
+                    ("ENRICHMENT_FAILED",),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=WorkflowStatus.ENRICHMENT_FAILED,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                diagnostics=tuple(diags),
+                enrichment_result=enrichment_result_out,
+                provider_health_summaries=tuple(health_summaries),
+            )
+
+        stages.append(
+            StageSummary(
+                "state_model_enrichment",
+                StageStatus.BLOCKED,
+                f"Proposed candidate {enr_res.candidate_id} awaiting human review.",
+                ("AWAITING_MODEL_REVIEW",),
+            )
+        )
+        return OrchestrationResult(
+            workflow_id=wf_id,
+            status=WorkflowStatus.AWAITING_MODEL_REVIEW,
+            spec_id=spec.spec_id,
+            spec_hashes=spec_hashes,
+            stage_summaries=tuple(stages),
+            code_intel_summary=code_summary,
+            diagnostics=tuple(diags),
+            enrichment_result=enrichment_result_out,
+            provider_health_summaries=tuple(health_summaries),
+            spec=spec,
+        )
     else:
         build_res = build_state_model(spec, limits=limits.stateflow)
         for b_iss in build_res.build_issues:
@@ -725,6 +1233,8 @@ def run_verification_workflow(
                 proven_enabling_count=0,
             ),
             diagnostics=tuple(diags),
+            provider_health_summaries=tuple(health_summaries),
+            spec=spec,
         )
 
     stages.append(
@@ -921,6 +1431,8 @@ def run_verification_workflow(
             stateflow_summary=sf_summary,
             compilation_summary=comp_summary,
             diagnostics=tuple(diags),
+            enrichment_result=enrichment_result_out,
+            model_approval_verified=approval_verified_out,
         )
 
     stages.append(
@@ -949,6 +1461,8 @@ def run_verification_workflow(
             stateflow_summary=sf_summary,
             compilation_summary=comp_summary,
             diagnostics=tuple(diags),
+            enrichment_result=enrichment_result_out,
+            model_approval_verified=approval_verified_out,
         )
 
     # 9. M2 Deterministic HTTP Execution
@@ -1087,6 +1601,101 @@ def run_verification_workflow(
             f"Oracle overall verdict: {report.overall_verdict.value}.",
         )
     )
+
+    # 11. Optional Read-Only M7.5B Verification Result Explainer (never alters M4 report)
+    explanation_res_out: ExplanationResult | None = None
+    explanation_out: VerificationExplanation | None = None
+    if request.enable_explanation:
+        active_explainer = (
+            request.explainer_provider
+            if request.explainer_provider is not None
+            else request.llm_provider
+        )
+        if active_explainer is None:
+            explanation_res_out = ExplanationResult(
+                succeeded=False,
+                diagnostic_code="EXPLAINER_PROVIDER_MISSING",
+                message="enable_explanation=True requires explainer_provider or llm_provider.",
+            )
+            diags.append(
+                OrchestrationDiagnostic(
+                    "EXPLAINER_PROVIDER_MISSING",
+                    ValidationIssueSeverity.WARNING,
+                    "explainer",
+                    message=explanation_res_out.message,
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "explainer",
+                    StageStatus.SUCCEEDED_WITH_WARNINGS,
+                    explanation_res_out.message,
+                    ("EXPLAINER_PROVIDER_MISSING",),
+                )
+            )
+        else:
+            exp_health, exp_proceed, exp_health_msg = _check_provider_health(
+                active_explainer, "explainer", health_cache
+            )
+            health_summaries.append(exp_health)
+            if not exp_proceed:
+                explanation_res_out = ExplanationResult(
+                    succeeded=False,
+                    diagnostic_code=exp_health.diagnostic_code,
+                    message=exp_health_msg,
+                )
+                diags.append(
+                    OrchestrationDiagnostic(
+                        exp_health.diagnostic_code,
+                        ValidationIssueSeverity.WARNING,
+                        "explainer",
+                        message=exp_health_msg,
+                    )
+                )
+                stages.append(
+                    StageSummary(
+                        "explainer",
+                        StageStatus.SUCCEEDED_WITH_WARNINGS,
+                        exp_health_msg,
+                        (exp_health.diagnostic_code,),
+                    )
+                )
+            else:
+                safe_diag_strs = tuple(f"{d.code}: {d.message}" for d in diags)
+                explanation_res_out = explain_verification_report(
+                    wf_id,
+                    report,
+                    active_explainer,
+                    aborted_sequence_ids=tuple(aborted_ids),
+                    safe_diagnostics=safe_diag_strs,
+                )
+                explanation_out = explanation_res_out.explanation
+                if explanation_res_out.succeeded:
+                    stages.append(
+                        StageSummary(
+                            "explainer",
+                            StageStatus.SUCCEEDED,
+                            "Read-only verification explanation generated and validated.",
+                        )
+                    )
+                else:
+                    diags.append(
+                        OrchestrationDiagnostic(
+                            explanation_res_out.diagnostic_code,
+                            ValidationIssueSeverity.WARNING,
+                            "explainer",
+                            message=explanation_res_out.message,
+                        )
+                    )
+                    stages.append(
+                        StageSummary(
+                            "explainer",
+                            StageStatus.SUCCEEDED_WITH_WARNINGS,
+                            explanation_res_out.message,
+                            (explanation_res_out.diagnostic_code,),
+                        )
+                    )
+
     return OrchestrationResult(
         workflow_id=wf_id,
         status=WorkflowStatus.COMPLETED,
@@ -1099,4 +1708,11 @@ def run_verification_workflow(
         execution_summary=exec_summary,
         verification_report=report,
         diagnostics=tuple(diags),
+        enrichment_result=enrichment_result_out,
+        model_approval_verified=approval_verified_out,
+        provider_health_summaries=tuple(health_summaries),
+        spec=spec,
+        explanation_requested=request.enable_explanation,
+        explanation_result=explanation_res_out,
+        explanation=explanation_out,
     )

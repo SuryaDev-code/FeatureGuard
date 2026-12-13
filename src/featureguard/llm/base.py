@@ -64,6 +64,28 @@ class LLMResponse:
     provider: str
     model: str
     latency_ms: float
+    finish_reason: str | None = None
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class ProviderHealthResult:
+    """Distinguishes provider server reachability from configured model availability."""
+
+    provider: str
+    model: str
+    server_reachable: bool
+    model_available: bool
+    detail: str = ""
+
+
+@runtime_checkable
+class SupportsHealthCheck(Protocol):
+    """Optional protocol for providers supporting server/model readiness checks."""
+
+    def check_health(self) -> ProviderHealthResult:
+        """Check whether the provider server and configured model are available."""
+        ...
 
 
 @runtime_checkable

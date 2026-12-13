@@ -4,41 +4,146 @@
 
 ## Overview
 
-FeatureGuard independently verifies whether an AI-generated software application actually satisfies its original natural-language requirements. Rather than relying solely on isolated unit tests or self-reported checks, FeatureGuard evaluates end-to-end functional behavior against stated specifications.
+FeatureGuard independently verifies whether an AI-generated REST application satisfies its original natural-language requirements. Expected behaviour is derived strictly from the user's requirements and validated human clarifications — never from candidate application source code, comments, or candidate-authored tests.
 
-## Primary Objectives
+## Architecture (M1–M8)
 
-- **Requirement Traceability:** Map natural-language requirements directly to executable verification scenarios and observed application behavior.
-- **Adversarial Testing:** Probe edge cases, invalid inputs, and boundary conditions to uncover hidden regressions or unfulfilled constraints.
-- **Stateful Functional Verification:** Validate multi-step workflows and state transitions across features rather than testing endpoints in isolation.
+- **M1 — Foundation & Safety:** Configuration management (`Settings`), SSRF/target-URL and IP safety validation (`validate_target_url`).
+- **M2 — Deterministic HTTP Runner:** Connection-pinned HTTP sequence executor (`httpx`/`httpcore`), variable extraction/substitution, response/deadline limits, and secret-safe `ExecutionTrace` redaction.
+- **M3 — Requirement Intelligence:** Sectionization, grounded requirement extraction (`ExpectedBehaviourSpec`), provenance tracking (`EXPLICIT`, `INFERRED`, `UNSPECIFIED`, `CONFLICTING`, `CLARIFIED`), and immutable `ClarificationRecord` history.
+- **M4 — Independent Verification Oracle:** Evaluates runtime `ExecutionTrace`s against `OracleMapping`s and produces authoritative `VerificationReport`s (`pass`, `fail`, `insufficient_evidence`, `blocked_by_spec`, `not_evaluable`).
+- **M5 — Static Code Intelligence:** Defensive AST and FastAPI/Flask route scanner providing strictly advisory traceability evidence (never executes candidate code).
+- **M6 — StateFlow Intelligence & Unified Orchestration:** Typed `StateModel`, abstract-state simulation, dependency graph, bounded scenario generation, `STRICT_BUNDLE` compiler, and `run_verification_workflow` coordinator.
+- **M7 — Hardened AI Integration:** Bounded `OllamaProvider` (`/api/chat` + `/api/tags` `SupportsHealthCheck`), AI-assisted StateFlow enrichment with SHA-256-bound human approval (`ModelApprovalRecord`), and read-only M7.5B `VerificationExplanation`.
+- **M8 — Productization & CLI:** Workspace persistence (`src/featureguard/project/`), framework-agnostic application services (`src/featureguard/services/`), and the `featureguard` CLI (`src/featureguard/cli/`).
 
-## Planned Capability: StateFlow Intelligence
+---
 
-FeatureGuard's distinguishing capability is **StateFlow Intelligence** — requirement-derived state modelling and cross-feature, multi-step sequence testing designed to detect bugs that ordinary individual feature tests miss.
+## Installation
 
-## Initial MVP Scope
+### Prerequisites
+- Python `>=3.13` (verified on Python `3.14.3`)
+- Local [Ollama](https://ollama.com/) server if running live AI extraction/enrichment/explanation (optional for deterministic workflows)
 
-The initial Minimum Viable Product (MVP) focuses on **Python REST applications**.
+### Editable Install
 
-## Planned Development Technology Stack
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
 
-- **Language:** Python (`>=3.13`)
-- **Testing & Verification:** `pytest` (test discovery configured under `tests/`)
-- **Target Ecosystem (MVP):** Python REST API frameworks and HTTP client/testing tooling (to be added in subsequent stages)
-- **AI & UI Layers:** Planned integration for requirement parsing, state modelling, and interactive reporting (to be finalized in later stages)
+Verify the installed entry point from any directory:
 
-## Current Development Status
+```powershell
+featureguard --help
+featureguard doctor
+```
 
-- **M1 (Foundation & API Skeleton):** Minimal FastAPI app (`GET /health`), configuration management, and URL/IP safety foundation.
-- **M2 (Deterministic HTTP Verification Runner):** Connection-pinned HTTP sequence executor (`httpx`/`httpcore`), variable substitution/extraction, response/deadline limits, and secret-safe `ExecutionTrace` redaction.
-- **M3 (Requirement Intelligence):** Provider-neutral LLM abstraction (local `OllamaProvider`), deterministic sectionization, grounded requirement extraction, provenance tracking, and immutable clarification lifecycle.
-- **Planned (M4–M6):** Independent Verification Oracle (M4), static Code Intelligence (M5), and StateFlow Intelligence (M6).
+---
 
-## Requirement Intelligence (M3)
+## Quick-Start Example (End-to-End)
 
-- **Purpose:** Convert the user's original plain-text or Markdown requirements into structured `ExpectedBehaviourSpec` models without reading or being influenced by candidate application code.
-- **Pipeline:** Normalize line endings → compute SHA-256 hashes (exact original + normalized) → sectionize Markdown/plain text → extract candidate atomic requirements via `LLMProvider` → resolve section-scoped `SourceSpan`s → run deterministic `validate_spec` → optionally apply user answers via `apply_clarifications`.
-- **Provenance Classifications:** Every claim is tagged as `EXPLICIT`, `INFERRED`, `UNSPECIFIED`, `CONFLICTING`, or `CLARIFIED`. Only `EXPLICIT` (with a verified `SourceSpan`) and user-`CLARIFIED` claims are authoritative; `INFERRED` claims never silently authorize `CLEAR` status.
-- **Source-Grounding Limitations:** Substring matching proves only that an excerpt occurs at the referenced character/line offsets; it does **not** prove semantic entailment. Repeated identical excerpts within a single section are rejected as ambiguous.
-- **Clarification Lifecycle:** `apply_clarifications` records `ClarificationRecord` history and promotes only targeted claims without mutating the original specification or source hashes.
-- **Local LLM Provider Strategy:** `OllamaProvider` targets explicit local loopback IP endpoints (`127.0.0.1` / `::1`) via `httpx`. `allow_cloud_fallback` is disabled by default so local specifications are never silently routed to cloud providers.
+```powershell
+# 1. Initialize a project workspace
+featureguard init OrdersDemo --path C:\Projects\OrdersDemo
+
+# 2. Check runtime, workspace, and optional local Ollama readiness
+featureguard --project-path C:\Projects\OrdersDemo doctor --check-provider
+
+# 3. Analyze requirements from a UTF-8 text file
+featureguard --project-path C:\Projects\OrdersDemo requirements analyze --file .\reqs.txt
+
+# 4. Inspect and resolve open ambiguities interactively (or via --answer-file)
+featureguard --project-path C:\Projects\OrdersDemo requirements show spec
+featureguard --project-path C:\Projects\OrdersDemo requirements review spec --overwrite
+
+# 5. Generate an AI-enriched StateFlow candidate (saved unapproved) and inspect it
+featureguard --project-path C:\Projects\OrdersDemo model generate spec --ai
+featureguard --project-path C:\Projects\OrdersDemo model inspect candidate_model
+
+# 6. Explicitly review every element and record human approval
+featureguard --project-path C:\Projects\OrdersDemo model approve candidate_model --reviewer alice
+
+# 7. Import user-authored ActionBindings (and optional InitialStateSetup)
+featureguard --project-path C:\Projects\OrdersDemo bindings import --file .\bindings.json
+
+# 8. Execute verification against a target REST app (with optional --setup-authorized and --explain)
+featureguard --project-path C:\Projects\OrdersDemo verify --target http://127.0.0.1:8000 --setup-authorized --explain --run-id run-001
+
+# 9. Inspect run history and export sanitized reports
+featureguard --project-path C:\Projects\OrdersDemo runs list
+featureguard --project-path C:\Projects\OrdersDemo runs show run-001
+featureguard --project-path C:\Projects\OrdersDemo report export run-001 --format json
+featureguard --project-path C:\Projects\OrdersDemo report export run-001 --format markdown
+```
+
+---
+
+## CLI Reference
+
+Global flags (before the subcommand):
+- `--project-path <dir>`: Explicit project workspace path (falls back to `featureguard.json` in the current working directory if present).
+- `--json`: Emit machine-readable JSON output.
+
+Registered commands:
+
+| Command | Purpose |
+| :--- | :--- |
+| `featureguard init <name> [--path <dir>] [--description <text>]` | Initialize a new project workspace without overwriting existing projects. |
+| `featureguard project info` | Display project metadata, required directory status, and non-secret configuration. |
+| `featureguard project validate` | Validate project layout, manifest, and configuration without auto-repair. |
+| `featureguard doctor [--check-provider]` | Check Python runtime, FeatureGuard schemas, workspace, config, and optional local Ollama health. |
+| `featureguard requirements analyze [--file <path>] [--spec-name <name>] [--model <name>]` | Extract and ground requirements into a validated `ExpectedBehaviourSpec`. |
+| `featureguard requirements list` | List saved requirement specifications and clarification status. |
+| `featureguard requirements show [<spec_name>]` | Display requirements, provenance badges, invariants, ambiguities, and clarifications. |
+| `featureguard requirements review [<spec_name>] [--answer-file <json>] [--overwrite]` | Resolve open ambiguities and persist updated specification. |
+| `featureguard model generate [<spec_name>] [--ai] [--candidate-name <name>] [--model <name>]` | Build deterministic `StateModel` skeleton or AI-enriched unapproved candidate. |
+| `featureguard model inspect [<candidate_name>]` | Inspect candidate entities, variables, transitions, assessments, and approval state. |
+| `featureguard model approve [<candidate_name>] --reviewer <id> [--assessments-file <json>]` | Perform explicit per-element review and persist `ModelApprovalRecord`. |
+| `featureguard bindings import --file <json> [--name <name>] [--overwrite]` | Strictly validate and store user-authored `ActionBinding`s and optional `InitialStateSetup`. |
+| `featureguard bindings show [<name>]` | Display persisted bindings and setup metadata without exposing secrets. |
+| `featureguard verify [--target <url> \| --no-target] [--setup-authorized] [--explain]` | Execute Path C verification and persist `RunRecord`. |
+| `featureguard runs list [--status <status>] [--spec-id <id>]` | List persisted runs with strict deserialization. |
+| `featureguard runs show <run_id>` | Display run metadata, M4 verdict, diagnostics, explanation, and available reports. |
+| `featureguard report export <run_id> --format json\|markdown [--out <path>] [--overwrite]` | Export sanitized JSON or Markdown report under the project workspace. |
+
+### Exit Codes
+- `0`: Success (`OK` / `pass` / `compiled_no_target` / healthy `doctor`).
+- `1`: Verification failure / blocked workflow / general error.
+- `2`: Invalid CLI usage, conflicting flags, or unconfirmed/invalid approval input.
+- `3`: Missing/corrupted project, manifest, or persisted domain artifact.
+- `4`: Provider health/execution error or filesystem permission error.
+
+---
+
+## Configuration & AI Provider Setup
+
+Precedence (highest to lowest):
+1. Explicit CLI flags (`--target`, `--model`, `--setup-authorized`, `--allow-private-network`).
+2. Project manifest (`featureguard.json`).
+3. Global user config (`%APPDATA%\FeatureGuard\config.json` on Windows, `~/.config/featureguard/config.json` on POSIX, or `FEATUREGUARD_GLOBAL_CONFIG=<path>`) and `FEATUREGUARD_*` environment variables.
+
+### Local Ollama Provider
+- Only local loopback endpoints (`127.0.0.1` or `::1`) are permitted (`allow_cloud_fallback=False`).
+- Remote/cloud providers are not enabled in M8.
+- Plaintext credentials (`api_key`, `token`, `Authorization: Bearer ...` without `{{var}}` placeholders) are rejected in `featureguard.json`, global config, and persisted `ActionBinding`s.
+
+---
+
+## Human Approval Workflow
+
+1. AI-enriched StateFlow models start as unapproved (`AI_PROPOSED_UNREVIEWED`).
+2. `featureguard model approve` requires an explicit `--reviewer` and a per-element decision (`confirm`, `reject`, or `unresolved`) for **every** `ElementSupportAssessment`.
+3. `create_approval_record` binds a SHA-256 `approval_fingerprint` to the canonical `StateModel`, reconciled assessments, specification hashes, candidate ID/version, and resource limits.
+4. Any subsequent modification to the candidate invalidates prior approvals; `featureguard verify` fails closed if approval is missing or stale.
+
+---
+
+## Security & Known Limitations
+
+- **Source-Grounding vs. Semantic Entailment:** M3 `SourceSpan` validation verifies exact character/line offsets in normalized text; it does not prove semantic entailment, which is why human review is required before verification.
+- **Reviewer Identity:** `reviewer_id` is audit metadata, not cryptographic authentication.
+- **No Candidate Code Execution:** M5 static analysis never imports or executes candidate code.
+- **No Plaintext Secrets:** `ActionBinding` headers containing sensitive keys must use `{{var}}` placeholders; runtime secret injection beyond extracted variables/placeholders is not persisted to disk.
+- **Deterministic Model Persistence:** `featureguard model generate` without `--ai` builds and displays the deterministic `StateModel` skeleton without saving a separate candidate artifact (`models/` stores `StateModelEnrichmentResult` candidates).
+- **Report Formats:** Only sanitized JSON and Markdown exports are supported (no HTML/PDF).

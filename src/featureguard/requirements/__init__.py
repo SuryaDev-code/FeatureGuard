@@ -1,14 +1,20 @@
 """Requirement Intelligence domain models and deterministic grounding validator."""
 
 from featureguard.requirements.analyzer import (
+    RequirementAnalysisMetadata,
+    RequirementAnalysisResult,
     RequirementExtractionError,
+    RequirementInputLimitError,
     analyze_requirements,
+    analyze_requirements_with_metadata,
 )
 from featureguard.requirements.clarifications import (
     ClarificationError,
     ClarificationInput,
     apply_clarifications,
 )
+from featureguard.requirements.config import RequirementAnalysisLimits
+from featureguard.requirements.prompts import PROMPT_VERSION, SCHEMA_VERSION
 from featureguard.requirements.models import (
     AmbiguityFlag,
     AtomicRequirement,
@@ -45,13 +51,20 @@ __all__ = [
     "ExpectedBehaviourSpec",
     "GroundingValidationError",
     "Invariant",
+    "PROMPT_VERSION",
     "ProvenanceKind",
     "ProvenancedClaim",
+    "RequirementAnalysisLimits",
+    "RequirementAnalysisMetadata",
+    "RequirementAnalysisResult",
     "RequirementExtractionError",
+    "RequirementInputLimitError",
     "RequirementStatus",
+    "SCHEMA_VERSION",
     "SourceSpan",
     "TextSection",
     "analyze_requirements",
+    "analyze_requirements_with_metadata",
     "apply_clarifications",
     "compute_text_hashes",
     "is_authoritative_claim",

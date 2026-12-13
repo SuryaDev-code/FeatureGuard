@@ -21,6 +21,8 @@ class TestStateFlowLimits(unittest.TestCase):
         self.assertEqual(limits.max_variants_per_requirement, 4)
         self.assertEqual(limits.max_json_depth, 16)
         self.assertEqual(limits.max_json_collection_size, 256)
+        self.assertEqual(limits.max_enrichment_prompt_chars, 32_000)
+        self.assertEqual(limits.max_enrichment_retries, 1)
         with self.assertRaises(FrozenInstanceError):
             limits.max_scenarios = 10  # type: ignore[misc]
 
@@ -36,11 +38,17 @@ class TestStateFlowLimits(unittest.TestCase):
             "max_variants_per_requirement",
             "max_json_depth",
             "max_json_collection_size",
+            "max_enrichment_prompt_chars",
         )
         for field_name in fields:
             for bad_val in (0, -1, True, False, "5", 1.5):
                 with self.assertRaises(ValueError):
                     StateFlowLimits(**{field_name: bad_val})  # type: ignore[arg-type]
+
+        for bad_retry in (-1, 2, True, False, "1"):
+            with self.assertRaises(ValueError):
+                StateFlowLimits(max_enrichment_retries=bad_retry)  # type: ignore[arg-type]
+        self.assertEqual(StateFlowLimits(max_enrichment_retries=0).max_enrichment_retries, 0)
 
 
 if __name__ == "__main__":
