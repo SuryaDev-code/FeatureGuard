@@ -1,0 +1,6 @@
+# Student Management API Requirements (Complete)
+
+REQ-001: A user can register an account and log in with valid credentials to obtain a bearer access token.
+REQ-002: An authenticated user can create a student with a non-blank name, valid email, and age of at least 16, receiving HTTP 201 with active status; invalid student input must be rejected with HTTP 422.
+REQ-003: An authenticated user can retrieve and update an existing student by ID, receiving HTTP 200 with the updated fields.
+REQ-004: An authenticated user can delete an existing student by ID, receiving HTTP 204, and subsequent retrieval of that deleted student must return HTTP 404.

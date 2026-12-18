@@ -176,3 +176,7 @@ FeatureGuard reports evidence from the M4 Independent Verification Oracle rather
 - **`MISSING`:** Executable runtime verification observed concrete M4 assertion failures indicating expected behavior was not satisfied.
 - **`UNVERIFIED`:** Available evidence is insufficient to determine whether the behavior is implemented (for example `--no-target`, unapproved bindings, ambiguous specifications, or unreachable targets). **`UNVERIFIED` does NOT mean `MISSING`.**
 - **Advisory Evidence:** M5 static code intelligence is strictly advisory and does not establish runtime behavior; M7.5B AI explanations are non-authoritative and never override M4 verdicts.
+
+## Runnable Examples
+
+See [`examples/README.md`](examples/README.md) for self-contained Student Management REST API examples demonstrating static inspection, M2 HTTP execution, M4 Oracle verdicts, and automated integration tests.

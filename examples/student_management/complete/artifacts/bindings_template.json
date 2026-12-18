@@ -1,0 +1,72 @@
+{
+  "action_bindings": {
+    "schema_version": "1.0",
+    "bindings": {
+      "TR-CREATE-STUDENT": {
+        "transition_id": "TR-CREATE-STUDENT",
+        "method": "POST",
+        "path_template": "/students",
+        "query_params": {},
+        "headers": {
+          "Authorization": "Bearer {{token}}"
+        },
+        "body_template": {
+          "name": "Alice Example",
+          "email": "alice@example.edu",
+          "age": 20
+        },
+        "extract_vars": {
+          "student_id": "$.id"
+        },
+        "state_observe_step": null,
+        "origin": "user_explicit",
+        "approval_status": "pending_approval"
+      },
+      "TR-GET-STUDENT": {
+        "transition_id": "TR-GET-STUDENT",
+        "method": "GET",
+        "path_template": "/students/{{student_id}}",
+        "query_params": {},
+        "headers": {
+          "Authorization": "Bearer {{token}}"
+        },
+        "body_template": null,
+        "extract_vars": {},
+        "state_observe_step": null,
+        "origin": "user_explicit",
+        "approval_status": "pending_approval"
+      },
+      "TR-UPDATE-STUDENT": {
+        "transition_id": "TR-UPDATE-STUDENT",
+        "method": "PUT",
+        "path_template": "/students/{{student_id}}",
+        "query_params": {},
+        "headers": {
+          "Authorization": "Bearer {{token}}"
+        },
+        "body_template": {
+          "name": "Alice Updated"
+        },
+        "extract_vars": {},
+        "state_observe_step": null,
+        "origin": "user_explicit",
+        "approval_status": "pending_approval"
+      },
+      "TR-DELETE-STUDENT": {
+        "transition_id": "TR-DELETE-STUDENT",
+        "method": "DELETE",
+        "path_template": "/students/{{student_id}}",
+        "query_params": {},
+        "headers": {
+          "Authorization": "Bearer {{token}}"
+        },
+        "body_template": null,
+        "extract_vars": {},
+        "state_observe_step": null,
+        "origin": "user_explicit",
+        "approval_status": "pending_approval"
+      }
+    }
+  },
+  "initial_setup": null
+}
