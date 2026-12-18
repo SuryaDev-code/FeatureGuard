@@ -9,6 +9,7 @@ from typing import Any, TextIO
 
 from featureguard.cli.commands.project import resolve_project_path
 from featureguard.cli.errors import CLIError, ExitCode
+from featureguard.cli.guidance import GuidanceStep, serialize_guidance
 from featureguard.cli.output import OutputWriter
 from featureguard.services import ModelReviewService, ProjectService
 
@@ -36,6 +37,23 @@ def handle_model_generate(
 
     if not use_ai:
         build_res = model_service.build_deterministic_model(project_path, spec_name=spec_name)
+        if build_res.is_structurally_valid:
+            det_steps = [
+                GuidanceStep(
+                    priority="info",
+                    message="Deterministic StateModel skeleton built.",
+                    command=f"featureguard model generate {spec_name} --ai",
+                    reason="Run AI enrichment to propose typed conditions/mutations, or author ActionBindings.",
+                )
+            ]
+        else:
+            det_steps = [
+                GuidanceStep(
+                    priority="attention",
+                    message="Deterministic StateModel has structural or non-authoritative claim issues.",
+                    command=f"featureguard requirements show {spec_name}",
+                )
+            ]
         if output.json_mode:
             output.emit_json(
                 {
@@ -57,6 +75,7 @@ def handle_model_generate(
                         }
                         for issue in build_res.build_issues
                     ],
+                    "next_steps": serialize_guidance(det_steps),
                 }
             )
         else:
@@ -76,6 +95,7 @@ def handle_model_generate(
                         "warn" if issue.severity.value != "error" else "fail",
                         f"[{issue.code}] {issue.requirement_id or ''}: {issue.message}",
                     )
+            output.emit_guidance(det_steps)
         return int(ExitCode.OK)
 
     model_override = getattr(args, "model", None)
@@ -95,6 +115,22 @@ def handle_model_generate(
         overwrite=overwrite,
     )
     enr = cand_res.result
+
+    cand_steps = [
+        GuidanceStep(
+            priority="attention",
+            message=(
+                f"Candidate '{cand_res.candidate_name}' is unapproved "
+                f"(lifecycle={enr.lifecycle_state.value}) and cannot be verified yet."
+            ),
+            command=f"featureguard model inspect {cand_res.candidate_name}",
+        ),
+        GuidanceStep(
+            priority="info",
+            message="Export an assessment template for explicit human review.",
+            command=f"featureguard model approve {cand_res.candidate_name} --export-template assessments.json",
+        ),
+    ]
 
     if output.json_mode:
         output.emit_json(
@@ -118,6 +154,7 @@ def handle_model_generate(
                     for g in enr.gaps
                 ],
                 "diagnostics": list(enr.diagnostics),
+                "next_steps": serialize_guidance(cand_steps),
             }
         )
     else:
@@ -140,6 +177,7 @@ def handle_model_generate(
             output.heading("Enrichment Diagnostics")
             for diag in enr.diagnostics:
                 output.status_line("warn", diag)
+        output.emit_guidance(cand_steps)
 
     return int(ExitCode.OK)
 
@@ -332,18 +370,51 @@ def handle_model_approve(
     assert project_path is not None
 
     candidate_name: str = args.candidate_name
-    reviewer_id: str = args.reviewer
+    overwrite = bool(getattr(args, "overwrite", False))
+    export_template: str | None = getattr(args, "export_template", None)
+
+    if export_template is not None:
+        raw_out = Path(export_template)
+        out_path = raw_out if (raw_out.is_absolute() or cwd is None) else (cwd / raw_out)
+        result = model_service.export_assessment_template(
+            project_path,
+            candidate_name,
+            out_path,
+            overwrite=overwrite,
+        )
+        if output.json_mode:
+            output.emit_json({"status": "exported", **result})
+        else:
+            output.heading("Assessment Template Exported")
+            output.status_line(
+                "ok",
+                f"Wrote {result['element_count']} unresolved assessment(s) for '{candidate_name}' to {result['output_path']}.",
+            )
+            output.field("Candidate ID", result["candidate_id"])
+            output.field("Candidate Version", result["candidate_version"])
+            output.field("Initial Status", result["initial_status"])
+            output.status_line(
+                "info",
+                "Review each element ('confirm'|'reject'|'unresolved') and submit with: "
+                f"featureguard model approve {candidate_name} --reviewer <id> --assessments-file {result['output_path']}",
+            )
+        return int(ExitCode.OK)
+
+    reviewer_id: str | None = getattr(args, "reviewer", None)
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
-        raise CLIError("--reviewer must be a non-empty identifier.", ExitCode.INVALID_USAGE)
+        raise CLIError(
+            "--reviewer must be a non-empty identifier.",
+            ExitCode.INVALID_USAGE,
+            hint="Pass --reviewer <id> to record approval, or use --export-template <file> to export an unresolved template first.",
+        )
 
     spec_name: str = getattr(args, "spec_name", "spec") or "spec"
     approval_name: str = getattr(args, "approval_name", "approval") or "approval"
     notes: str = getattr(args, "notes", "") or ""
-    overwrite = bool(getattr(args, "overwrite", False))
     assessments_file: str | None = getattr(args, "assessments_file", None)
 
     enr = model_service.load_candidate(project_path, candidate_name)
-    decisions: dict[str, str] = {}
+    decisions: dict[str, object] = {}
 
     if assessments_file is not None:
         raw_path = Path(assessments_file)
@@ -351,17 +422,23 @@ def handle_model_approve(
             raise CLIError(
                 f"Assessments file not found: {assessments_file}",
                 ExitCode.INVALID_USAGE,
+                hint="Export a fresh template with 'featureguard model approve <candidate> --export-template assessments.json'.",
             )
         try:
             loaded = json.loads(raw_path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise CLIError(f"Invalid assessments JSON file: {exc}", ExitCode.INVALID_USAGE) from exc
+            raise CLIError(
+                f"Invalid assessments JSON file: {exc}",
+                ExitCode.INVALID_USAGE,
+                hint="Check JSON syntax or regenerate the template with '--export-template'.",
+            ) from exc
         if not isinstance(loaded, dict):
             raise CLIError(
-                "Assessments file must be a JSON object mapping '<kind>:<id>' to 'confirm'|'reject'|'unresolved'.",
+                "Assessments file must be a JSON object mapping '<kind>:<id>' to 'confirm'|'reject'|'unresolved' "
+                "or a structured assessment template.",
                 ExitCode.INVALID_USAGE,
             )
-        decisions = {str(k): str(v) for k, v in loaded.items()}
+        decisions = loaded
     else:
         if output.json_mode:
             raise CLIError(
@@ -411,6 +488,28 @@ def handle_model_approve(
         overwrite=overwrite,
     )
 
+    is_fully_approved = bool(approval_res.verification.is_valid)
+    if is_fully_approved:
+        approve_steps = [
+            GuidanceStep(
+                priority="info",
+                message="Candidate approved; generate an ActionBinding template for its transitions next.",
+                command=f"featureguard bindings init --candidate {candidate_name} --out bindings.json",
+            )
+        ]
+    else:
+        approve_steps = [
+            GuidanceStep(
+                priority="blocked",
+                message=(
+                    f"Candidate approval is incomplete or invalid "
+                    f"(status={approval_res.verification.status.value})."
+                ),
+                command=f"featureguard model inspect {candidate_name} --approval-name {approval_name}",
+                reason="All elements must be confirmed by a human reviewer before verification.",
+            )
+        ]
+
     if output.json_mode:
         output.emit_json(
             {
@@ -421,15 +520,22 @@ def handle_model_approve(
                 "reviewer_id": approval_res.record.reviewer_id,
                 "is_valid": approval_res.verification.is_valid,
                 "status": approval_res.verification.status.value,
+                "next_steps": serialize_guidance(approve_steps),
             }
         )
     else:
-        output.heading("Candidate Approved")
-        output.status_line("ok", f"Saved approval '{approval_res.approval_name}'.")
+        output.heading(
+            "Candidate Approved" if is_fully_approved else "Candidate Review Recorded (Not Approved)"
+        )
+        output.status_line(
+            "ok" if is_fully_approved else "warn",
+            f"Saved approval '{approval_res.approval_name}'.",
+        )
         output.field("Candidate ID", approval_res.record.candidate_id)
         output.field("Candidate Version", approval_res.record.candidate_version)
         output.field("Reviewer", approval_res.record.reviewer_id)
         output.field("Approval Fingerprint", approval_res.record.approval_fingerprint)
         output.field("Verification Status", approval_res.verification.status.value)
+        output.emit_guidance(approve_steps)
 
     return int(ExitCode.OK)

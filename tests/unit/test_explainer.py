@@ -1,5 +1,6 @@
 """Unit tests for the M7.5B read-only verification result explainer."""
 
+from dataclasses import FrozenInstanceError
 import hashlib
 import json
 import unittest
@@ -289,7 +290,7 @@ class TestExplainerSecurityAndFailures(unittest.TestCase):
             parsed_prompt_data["requirements"][0]["evidence_items"][0]["reason"],
         )
         # VerificationReport and nested counts_by_verdict remain immutable
-        with self.assertRaises(Exception):
+        with self.assertRaises(FrozenInstanceError):
             inj_report.overall_verdict = OracleVerdictKind.FAIL  # type: ignore[misc]
         with self.assertRaises(TypeError):
             inj_report.counts_by_verdict["fail"] = 99  # type: ignore[index]

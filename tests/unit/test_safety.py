@@ -297,7 +297,8 @@ class TestResolveAndValidateTarget(unittest.TestCase):
                     )
 
     def test_private_dns_result_respects_opt_in(self) -> None:
-        resolver = lambda _h, _p: ["10.0.0.15"]
+        def resolver(_h: str, _p: int) -> list[str]:
+            return ["10.0.0.15"]
         with self.assertRaises(TargetURLValidationError):
             resolve_and_validate_target(
                 "http://internal.service.local:8080",

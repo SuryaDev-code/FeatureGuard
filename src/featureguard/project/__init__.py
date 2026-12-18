@@ -50,6 +50,7 @@ from featureguard.project.storage import (
     validate_project_root_dir,
     validate_safe_relative_name,
     write_atomic_json_file,
+    write_atomic_json_value,
 )
 from featureguard.project.validation import validate_project
 
@@ -96,4 +97,5 @@ __all__ = [
     "validate_project_root_dir",
     "validate_safe_relative_name",
     "write_atomic_json_file",
+    "write_atomic_json_value",
 ]

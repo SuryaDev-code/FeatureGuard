@@ -106,3 +106,49 @@ class DoctorReport:
         object.__setattr__(
             self, "supported_schemas", MappingProxyType(dict(self.supported_schemas))
         )
+
+
+@dataclass(frozen=True)
+class ConfigShowResult:
+    """Secret-safe effective configuration and source attribution."""
+
+    global_config_path: str
+    global_config_exists: bool
+    project_config_path: str | None
+    project_config_exists: bool
+    precedence: tuple[str, ...]
+    effective_values: Mapping[str, object] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    value_sources: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "effective_values", MappingProxyType(dict(self.effective_values))
+        )
+        object.__setattr__(
+            self, "value_sources", MappingProxyType(dict(self.value_sources))
+        )
+
+
+@dataclass(frozen=True)
+class ConfigValidationIssue:
+    """Single configuration validation issue with source attribution."""
+
+    source: str
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class ConfigValidationResult:
+    """Result of validating global and optional project configuration."""
+
+    is_valid: bool
+    global_config_path: str
+    global_config_exists: bool
+    project_config_path: str | None
+    project_config_exists: bool
+    issues: tuple[ConfigValidationIssue, ...] = ()

@@ -50,9 +50,9 @@ def resolve_project_path(
 
     if required:
         raise CLIError(
-            "No FeatureGuard project found in the current directory. "
-            "Pass --project-path <dir>.",
+            "No FeatureGuard project found in the current directory.",
             ExitCode.PROJECT_INVALID,
+            hint="Pass --project-path <dir>, or run 'featureguard init <name>' in this directory.",
         )
     return None
 

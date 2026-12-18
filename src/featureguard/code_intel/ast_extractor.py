@@ -4,7 +4,6 @@ Never imports, executes, evaluates, or reloads candidate modules.
 """
 
 import ast
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from featureguard.code_intel.config import ScannerLimits

@@ -1,9 +1,8 @@
 """Unit tests for M7.3B StateFlow enrichment engine and approval fingerprints."""
 
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 import json
-from types import MappingProxyType
 import unittest
 
 from featureguard.llm.base import (
@@ -466,7 +465,7 @@ class TestEnrichmentNormalAndAssessments(unittest.TestCase):
         frozen_exp = res.model.transitions[0].expected_observations[0].expected
         self.assertIsInstance(frozen_exp, tuple)
         self.assertEqual(frozen_exp, ("v1", "v2"))
-        with self.assertRaises(Exception):
+        with self.assertRaises(FrozenInstanceError):
             res.model.transitions = ()  # type: ignore[misc]
 
 

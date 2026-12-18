@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from featureguard.llm.base import LLMError, LLMProvider
 from featureguard.project import (
@@ -16,6 +17,7 @@ from featureguard.project import (
     load_artifact,
     open_project,
     save_artifact,
+    write_atomic_json_value,
 )
 from featureguard.services.errors import (
     ServiceApprovalError,
@@ -42,6 +44,8 @@ from featureguard.services.serialization import (
 from featureguard.stateflow import (
     ActionBinding,
     ApprovalVerificationResult,
+    BindingApprovalStatus,
+    BindingOrigin,
     ElementSupportAssessment,
     InitialStateSetup,
     ModelApprovalRecord,
@@ -171,7 +175,7 @@ class ModelReviewService:
         candidate_name: str,
         *,
         reviewer_id: str,
-        decisions: Mapping[str, str],
+        decisions: Mapping[str, Any],
         spec_name: str = "spec",
         approval_name: str = "approval",
         notes: str = "",
@@ -184,6 +188,7 @@ class ModelReviewService:
                 "Candidate has no element support assessments to review."
             )
 
+        decision_lookup = self._extract_decision_lookup(candidate, decisions)
         decision_map = {
             "confirm": SemanticSupportStatus.HUMAN_CONFIRMED_SUPPORTED,
             "reject": SemanticSupportStatus.UNSUPPORTED,
@@ -192,7 +197,7 @@ class ModelReviewService:
         updated: list[ElementSupportAssessment] = []
         for assessment in candidate.element_assessments:
             key = f"{assessment.element_kind}:{assessment.element_id}"
-            raw_decision = decisions.get(key)
+            raw_decision = decision_lookup.get(key)
             if not isinstance(raw_decision, str) or raw_decision.strip().lower() not in decision_map:
                 raise ServiceApprovalError(
                     f"Missing or invalid explicit reviewer decision for {key!r}; "
@@ -212,6 +217,61 @@ class ModelReviewService:
             notes=notes,
             overwrite=overwrite,
         )
+
+    @staticmethod
+    def _extract_decision_lookup(
+        candidate: StateModelEnrichmentResult,
+        decisions: Mapping[str, Any],
+    ) -> dict[str, str]:
+        if not isinstance(decisions, Mapping):
+            raise ServiceApprovalError("Assessments payload must be a JSON object.")
+        if "assessments" in decisions:
+            cand_id = decisions.get("candidate_id")
+            if cand_id != candidate.candidate_id:
+                raise ServiceApprovalError(
+                    f"Assessment template candidate_id {cand_id!r} does not match "
+                    f"candidate {candidate.candidate_id!r}."
+                )
+            cand_ver = decisions.get("candidate_version")
+            if cand_ver != candidate.candidate_version:
+                raise ServiceApprovalError(
+                    f"Assessment template candidate_version {cand_ver!r} does not match "
+                    f"candidate version {candidate.candidate_version!r}."
+                )
+            entries = decisions.get("assessments")
+            if not isinstance(entries, list) or not entries:
+                raise ServiceApprovalError(
+                    "Assessment template 'assessments' must be a non-empty list."
+                )
+            lookup: dict[str, str] = {}
+            for idx, item in enumerate(entries):
+                if not isinstance(item, Mapping):
+                    raise ServiceApprovalError(
+                        f"Assessment template entry [{idx}] must be a JSON object."
+                    )
+                kind = item.get("element_kind")
+                eid = item.get("element_id")
+                dec = item.get("decision")
+                if not isinstance(kind, str) or not kind.strip():
+                    raise ServiceApprovalError(
+                        f"Assessment template entry [{idx}] is missing 'element_kind'."
+                    )
+                if not isinstance(eid, str) or not eid.strip():
+                    raise ServiceApprovalError(
+                        f"Assessment template entry [{idx}] is missing 'element_id'."
+                    )
+                if not isinstance(dec, str):
+                    raise ServiceApprovalError(
+                        f"Assessment template entry [{idx}] must have a string 'decision'."
+                    )
+                key = f"{kind}:{eid}"
+                if key in lookup:
+                    raise ServiceApprovalError(
+                        f"Duplicate assessment entry for element {key!r}."
+                    )
+                lookup[key] = dec
+            return lookup
+        return {str(k): v for k, v in decisions.items() if isinstance(v, str)}
 
     def load_candidate(
         self,
@@ -538,3 +598,128 @@ class ModelReviewService:
             overwrite=overwrite,
         )
         return saved_path, len(bindings), setup is not None
+
+    @staticmethod
+    def _prepare_template_target(output_path: str | Path) -> Path:
+        if not str(output_path).strip():
+            raise ServiceValidationError("Template output path cannot be empty.")
+        target = Path(output_path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ServiceValidationError(
+                f"Failed to prepare template directory: {type(exc).__name__}."
+            ) from exc
+        return target
+
+    def export_bindings_template(
+        self,
+        project_root: str | Path,
+        candidate_name: str,
+        output_path: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Generate an unapproved ActionBinding JSON template from a candidate model."""
+        target = self._prepare_template_target(output_path)
+        try:
+            handle = open_project(project_root)
+        except ProjectNotFoundError as exc:
+            raise ServiceNotFoundError(str(exc)) from exc
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        candidate = self.load_candidate(handle.root_path, candidate_name)
+        if candidate.model is None:
+            raise ServiceValidationError(
+                f"Candidate model {candidate_name!r} has no StateModel to generate bindings from."
+            )
+
+        bindings_map: dict[str, ActionBinding] = {}
+        for transition in sorted(candidate.model.transitions, key=lambda t: t.transition_id):
+            bindings_map[transition.transition_id] = ActionBinding(
+                transition_id=transition.transition_id,
+                method="POST",
+                path_template=f"/TODO/{transition.transition_id}",
+                origin=BindingOrigin.USER_EXPLICIT,
+                approval_status=BindingApprovalStatus.PENDING_APPROVAL,
+            )
+
+        payload = {
+            "action_bindings": serialize_action_bindings(bindings_map),
+            "initial_setup": None,
+        }
+        try:
+            write_atomic_json_value(target, payload, overwrite=overwrite)
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        return {
+            "output_path": str(target),
+            "candidate_name": candidate_name,
+            "candidate_id": candidate.candidate_id,
+            "candidate_version": candidate.candidate_version,
+            "transition_count": len(bindings_map),
+            "approval_status": BindingApprovalStatus.PENDING_APPROVAL.value,
+        }
+
+    def export_assessment_template(
+        self,
+        project_root: str | Path,
+        candidate_name: str,
+        output_path: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Export a read-only element assessment template initialized to UNRESOLVED."""
+        target = self._prepare_template_target(output_path)
+        try:
+            handle = open_project(project_root)
+        except ProjectNotFoundError as exc:
+            raise ServiceNotFoundError(str(exc)) from exc
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        candidate = self.load_candidate(handle.root_path, candidate_name)
+        if not candidate.element_assessments:
+            raise ServiceApprovalError(
+                "Candidate has no element support assessments to export."
+            )
+
+        payload = {
+            "schema_version": DOMAIN_SERIALIZATION_VERSION,
+            "candidate_id": candidate.candidate_id,
+            "candidate_version": candidate.candidate_version,
+            "assessments": [
+                {
+                    "element_kind": assessment.element_kind,
+                    "element_id": assessment.element_id,
+                    "decision": SemanticSupportStatus.UNRESOLVED.value,
+                    "proposal_origin": assessment.proposal_origin.value,
+                    "source_claims": [
+                        {
+                            "requirement_id": claim.requirement_id,
+                            "claim_ref": claim.claim_ref,
+                            "provenance": claim.provenance.value,
+                            "clarification_id": claim.clarification_id,
+                        }
+                        for claim in assessment.source_claims
+                    ],
+                    "support_explanation": assessment.support_explanation,
+                }
+                for assessment in candidate.element_assessments
+            ],
+        }
+        try:
+            write_atomic_json_value(target, payload, overwrite=overwrite)
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        return {
+            "output_path": str(target),
+            "candidate_name": candidate_name,
+            "candidate_id": candidate.candidate_id,
+            "candidate_version": candidate.candidate_version,
+            "element_count": len(candidate.element_assessments),
+            "initial_status": SemanticSupportStatus.UNRESOLVED.value,
+        }

@@ -3,6 +3,7 @@
 import argparse
 from typing import NoReturn
 
+from featureguard import __version__
 from featureguard.cli.errors import CLIError, ExitCode
 
 
@@ -13,23 +14,57 @@ class _FeatureGuardArgumentParser(argparse.ArgumentParser):
         raise CLIError(message, ExitCode.INVALID_USAGE)
 
 
+_RAW_HELP = argparse.RawDescriptionHelpFormatter
+_PROJECT_PATH_HELP = (
+    "Path to a FeatureGuard project directory (defaults to ./featureguard.json if present)."
+)
+_OVERWRITE_HELP = "Overwrite an existing artifact or output file (default: fail if it already exists)."
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level FeatureGuard CLI parser."""
     parser = _FeatureGuardArgumentParser(
         prog="featureguard",
-        description="FeatureGuard independent verification CLI.",
+        formatter_class=_RAW_HELP,
+        description=(
+            "FeatureGuard independent verification CLI.\n"
+            "Derives expected behaviour from natural-language requirements (M3),\n"
+            "models stateful transitions with explicit human approval (M6/M7),\n"
+            "and verifies running REST applications via the Independent Oracle (M4).\n\n"
+            "Typical workflow (run only the steps your workflow needs):\n"
+            "  1. Initialize workspace:      featureguard init <name>\n"
+            "  2. Check environment:         featureguard doctor [--check-provider]\n"
+            "  3. Analyze & review reqs:     featureguard requirements analyze / review\n"
+            "  4. Generate & approve model:  featureguard model generate --ai / approve\n"
+            "  5. Prepare ActionBindings:    featureguard bindings init / import\n"
+            "  6. Execute verification:      featureguard verify --target http://127.0.0.1:8000\n"
+            "  7. Inspect & export results:  featureguard runs show <id> / report export <id>"
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard init OrdersDemo --path .\\OrdersDemo\n"
+            "  featureguard --project-path .\\OrdersDemo doctor --check-provider\n"
+            "  featureguard --project-path .\\OrdersDemo requirements analyze --file .\\reqs.txt\n"
+            "  featureguard --project-path .\\OrdersDemo verify --target http://127.0.0.1:8000\n\n"
+            "Run 'featureguard <command> --help' for subcommands, prerequisites, and examples."
+        ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "--project-path",
         dest="global_project_path",
         default=None,
-        help="Explicit path to a FeatureGuard project directory.",
+        help=_PROJECT_PATH_HELP,
     )
     parser.add_argument(
         "--json",
         dest="json_output",
         action="store_true",
-        help="Emit machine-readable JSON output.",
+        help="Emit machine-readable JSON output instead of formatted terminal text.",
     )
 
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -37,7 +72,17 @@ def build_parser() -> argparse.ArgumentParser:
     # featureguard init <name>
     init_parser = subparsers.add_parser(
         "init",
+        formatter_class=_RAW_HELP,
         help="Initialize a new FeatureGuard project workspace.",
+        description=(
+            "Create a new FeatureGuard workspace directory with featureguard.json and\n"
+            "artifact subdirectories (requirements, models, approvals, bindings, runs, reports)."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard init OrdersDemo\n"
+            "  featureguard init OrdersDemo --path C:\\Projects\\OrdersDemo --description \"Orders API\""
+        ),
     )
     init_parser.add_argument(
         "name",
@@ -47,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--path",
         dest="target_path",
         default=None,
-        help="Directory where the project should be initialized (defaults to ./<name>).",
+        help="Target directory for the project (defaults to ./<name>; refuses non-empty workspaces).",
     )
     init_parser.add_argument(
         "--description",
@@ -59,7 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
     # featureguard project {info, validate}
     project_parser = subparsers.add_parser(
         "project",
+        formatter_class=_RAW_HELP,
         help="Inspect or validate a FeatureGuard project workspace.",
+        description="Inspect workspace metadata/configuration or validate layout integrity.",
+        epilog=(
+            "Examples:\n"
+            "  featureguard project info\n"
+            "  featureguard --project-path .\\OrdersDemo project validate"
+        ),
     )
     project_subparsers = project_parser.add_subparsers(
         dest="project_command",
@@ -68,48 +120,75 @@ def build_parser() -> argparse.ArgumentParser:
 
     info_parser = project_subparsers.add_parser(
         "info",
+        formatter_class=_RAW_HELP,
         help="Display project metadata, directory status, and non-secret configuration.",
+        epilog="Example:\n  featureguard --project-path .\\OrdersDemo project info --json",
     )
     info_parser.add_argument(
         "--project-path",
         dest="sub_project_path",
         default=None,
-        help="Explicit path to a FeatureGuard project directory.",
+        help=_PROJECT_PATH_HELP,
     )
 
     validate_parser = project_subparsers.add_parser(
         "validate",
+        formatter_class=_RAW_HELP,
         help="Validate project workspace layout, manifest, and configuration.",
+        epilog="Example:\n  featureguard --project-path .\\OrdersDemo project validate",
     )
     validate_parser.add_argument(
         "--project-path",
         dest="sub_project_path",
         default=None,
-        help="Explicit path to a FeatureGuard project directory.",
+        help=_PROJECT_PATH_HELP,
     )
 
     # featureguard doctor
     doctor_parser = subparsers.add_parser(
         "doctor",
+        formatter_class=_RAW_HELP,
         help="Run runtime, project, configuration, and optional provider diagnostics.",
+        description=(
+            "Check Python runtime, schema compatibility, optional workspace integrity,\n"
+            "global configuration, and (with --check-provider) local Ollama readiness."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard doctor\n"
+            "  featureguard --project-path .\\OrdersDemo doctor --check-provider"
+        ),
     )
     doctor_parser.add_argument(
         "--project-path",
         dest="sub_project_path",
         default=None,
-        help="Explicit path to a FeatureGuard project directory.",
+        help=_PROJECT_PATH_HELP,
     )
     doctor_parser.add_argument(
         "--check-provider",
         dest="check_provider",
         action="store_true",
-        help="Explicitly check configured local LLM provider readiness.",
+        help="Check configured local Ollama server and model availability.",
     )
 
     # featureguard requirements {analyze, list, show, review}
     req_parser = subparsers.add_parser(
         "requirements",
+        formatter_class=_RAW_HELP,
         help="Analyze, inspect, and clarify requirement specifications.",
+        description=(
+            "Extract grounded ExpectedBehaviourSpec artifacts from natural-language\n"
+            "requirements (requires a local LLM for 'analyze') and resolve ambiguities."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard requirements analyze --file .\\reqs.txt\n"
+            "  featureguard requirements list\n"
+            "  featureguard requirements show spec\n"
+            "  featureguard requirements review spec --export-template clarifications.json\n"
+            "  featureguard requirements review spec --answer-file clarifications.json --overwrite"
+        ),
     )
     req_subparsers = req_parser.add_subparsers(
         dest="requirements_command",
@@ -118,42 +197,115 @@ def build_parser() -> argparse.ArgumentParser:
 
     req_analyze = req_subparsers.add_parser(
         "analyze",
+        formatter_class=_RAW_HELP,
         help="Analyze natural-language requirements into a validated specification.",
+        description=(
+            "Prerequisite: an initialized project workspace and a reachable local LLM provider.\n"
+            "Reads requirements from --file (UTF-8) or stdin if --file is omitted."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard requirements analyze --file .\\reqs.txt\n"
+            "  featureguard requirements analyze --file .\\reqs.txt --spec-name orders_v1 --overwrite"
+        ),
     )
-    req_analyze.add_argument("--project-path", dest="sub_project_path", default=None)
-    req_analyze.add_argument("--file", dest="file_path", default=None, help="UTF-8 requirements file.")
-    req_analyze.add_argument("--spec-name", dest="spec_name", default="spec")
-    req_analyze.add_argument("--spec-id", dest="spec_id", default=None)
-    req_analyze.add_argument("--model", dest="model", default=None)
-    req_analyze.add_argument("--overwrite", action="store_true")
+    req_analyze.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    req_analyze.add_argument(
+        "--file",
+        dest="file_path",
+        default=None,
+        help="Path to a UTF-8 requirements text file (reads from stdin if omitted).",
+    )
+    req_analyze.add_argument(
+        "--spec-name",
+        dest="spec_name",
+        default="spec",
+        help="Artifact name to save under requirements/ (default: spec).",
+    )
+    req_analyze.add_argument(
+        "--spec-id",
+        dest="spec_id",
+        default=None,
+        help="Optional explicit specification identifier (auto-generated if omitted).",
+    )
+    req_analyze.add_argument(
+        "--model",
+        dest="model",
+        default=None,
+        help="Override the configured local LLM model name for this run.",
+    )
+    req_analyze.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     req_list = req_subparsers.add_parser(
         "list",
+        formatter_class=_RAW_HELP,
         help="List saved requirement specifications.",
+        epilog="Example:\n  featureguard requirements list",
     )
-    req_list.add_argument("--project-path", dest="sub_project_path", default=None)
+    req_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
     req_show = req_subparsers.add_parser(
         "show",
+        formatter_class=_RAW_HELP,
         help="Show detailed requirements, provenance, invariants, and clarifications.",
+        epilog="Example:\n  featureguard requirements show spec",
     )
-    req_show.add_argument("spec_name", nargs="?", default="spec")
-    req_show.add_argument("--project-path", dest="sub_project_path", default=None)
+    req_show.add_argument("spec_name", nargs="?", default="spec", help="Specification artifact name (default: spec).")
+    req_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
     req_review = req_subparsers.add_parser(
         "review",
-        help="Review open ambiguities and submit clarifications.",
+        formatter_class=_RAW_HELP,
+        help="Review open ambiguities and submit human clarifications.",
+        description=(
+            "Export a pending clarification template (--export-template) or apply human answers\n"
+            "from --answer-file / interactive prompts. Never fabricates answers."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard requirements review spec --export-template clarifications.json\n"
+            "  featureguard requirements review spec --answer-file clarifications.json --overwrite"
+        ),
     )
-    req_review.add_argument("spec_name", nargs="?", default="spec")
-    req_review.add_argument("--project-path", dest="sub_project_path", default=None)
-    req_review.add_argument("--answer-file", dest="answer_file", default=None)
-    req_review.add_argument("--output-spec-name", dest="output_spec_name", default=None)
-    req_review.add_argument("--overwrite", action="store_true")
+    req_review.add_argument("spec_name", nargs="?", default="spec", help="Specification artifact name (default: spec).")
+    req_review.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    req_review.add_argument(
+        "--answer-file",
+        dest="answer_file",
+        default=None,
+        help="JSON array file containing human clarification answers (required with --json).",
+    )
+    req_review.add_argument(
+        "--export-template",
+        dest="export_template",
+        default=None,
+        help="Write a pending clarification answer JSON template without fabricating answers.",
+    )
+    req_review.add_argument(
+        "--output-spec-name",
+        dest="output_spec_name",
+        default=None,
+        help="Optional target name for the clarified specification (defaults to overwriting <spec_name> with --overwrite).",
+    )
+    req_review.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     # featureguard model {generate, inspect, approve}
     model_parser = subparsers.add_parser(
         "model",
+        formatter_class=_RAW_HELP,
         help="Generate, inspect, and approve StateFlow models.",
+        description=(
+            "Build deterministic StateModel skeletons or AI-enriched candidates.\n"
+            "Important: AI-generated candidates start unapproved ('awaiting_review') and\n"
+            "must pass explicit human review via 'featureguard model approve' before verification."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard model generate spec --ai --candidate-name candidate_model\n"
+            "  featureguard model inspect candidate_model\n"
+            "  featureguard model approve candidate_model --export-template assessments.json\n"
+            "  featureguard model approve candidate_model --reviewer alice --assessments-file assessments.json"
+        ),
     )
     model_subparsers = model_parser.add_subparsers(
         dest="model_command",
@@ -162,65 +314,201 @@ def build_parser() -> argparse.ArgumentParser:
 
     model_gen = model_subparsers.add_parser(
         "generate",
+        formatter_class=_RAW_HELP,
         help="Generate a deterministic StateModel or an AI-enriched candidate.",
+        description=(
+            "Prerequisite: a saved specification from 'requirements analyze'.\n"
+            "Without --ai, builds a deterministic skeleton. With --ai, proposes a candidate\n"
+            "that remains unapproved until reviewed with 'featureguard model approve'."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard model generate spec\n"
+            "  featureguard model generate spec --ai --candidate-name candidate_model --overwrite"
+        ),
     )
-    model_gen.add_argument("spec_name", nargs="?", default="spec")
-    model_gen.add_argument("--project-path", dest="sub_project_path", default=None)
-    model_gen.add_argument("--ai", action="store_true", help="Run AI-assisted StateFlow enrichment.")
-    model_gen.add_argument("--candidate-name", dest="candidate_name", default="candidate_model")
-    model_gen.add_argument("--model", dest="model", default=None)
-    model_gen.add_argument("--overwrite", action="store_true")
+    model_gen.add_argument("spec_name", nargs="?", default="spec", help="Specification artifact name (default: spec).")
+    model_gen.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    model_gen.add_argument(
+        "--ai",
+        action="store_true",
+        help="Run AI-assisted StateFlow enrichment (saved unapproved; requires 'model approve').",
+    )
+    model_gen.add_argument(
+        "--candidate-name",
+        dest="candidate_name",
+        default="candidate_model",
+        help="Artifact name to save under models/ (default: candidate_model).",
+    )
+    model_gen.add_argument("--model", dest="model", default=None, help="Override configured local LLM model name.")
+    model_gen.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     model_inspect = model_subparsers.add_parser(
         "inspect",
+        formatter_class=_RAW_HELP,
         help="Inspect a persisted candidate model, provenance, and assessments.",
+        epilog="Example:\n  featureguard model inspect candidate_model --approval-name approval",
     )
-    model_inspect.add_argument("candidate_name", nargs="?", default="candidate_model")
-    model_inspect.add_argument("--project-path", dest="sub_project_path", default=None)
-    model_inspect.add_argument("--spec-name", dest="spec_name", default="spec")
-    model_inspect.add_argument("--approval-name", dest="approval_name", default=None)
+    model_inspect.add_argument(
+        "candidate_name",
+        nargs="?",
+        default="candidate_model",
+        help="Candidate artifact name (default: candidate_model).",
+    )
+    model_inspect.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    model_inspect.add_argument(
+        "--spec-name",
+        dest="spec_name",
+        default="spec",
+        help="Specification name to verify approval against (default: spec).",
+    )
+    model_inspect.add_argument(
+        "--approval-name",
+        dest="approval_name",
+        default=None,
+        help="Optional saved approval artifact name to verify against this candidate.",
+    )
 
     model_approve = model_subparsers.add_parser(
         "approve",
-        help="Explicitly review element assessments and approve a candidate model.",
+        formatter_class=_RAW_HELP,
+        help="Export an assessment template or explicitly approve a candidate model.",
+        description=(
+            "Note: --export-template performs a read-only export initialized to UNRESOLVED and\n"
+            "does NOT approve the candidate. To approve, supply --reviewer and review every element."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard model approve candidate_model --export-template assessments.json\n"
+            "  featureguard model approve candidate_model --reviewer alice --assessments-file assessments.json"
+        ),
     )
-    model_approve.add_argument("candidate_name", nargs="?", default="candidate_model")
-    model_approve.add_argument("--project-path", dest="sub_project_path", default=None)
-    model_approve.add_argument("--spec-name", dest="spec_name", default="spec")
-    model_approve.add_argument("--approval-name", dest="approval_name", default="approval")
-    model_approve.add_argument("--reviewer", required=True, help="Reviewer identifier.")
-    model_approve.add_argument("--assessments-file", dest="assessments_file", default=None)
-    model_approve.add_argument("--notes", default="")
-    model_approve.add_argument("--overwrite", action="store_true")
+    model_approve.add_argument(
+        "candidate_name",
+        nargs="?",
+        default="candidate_model",
+        help="Candidate artifact name (default: candidate_model).",
+    )
+    model_approve.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    model_approve.add_argument(
+        "--spec-name",
+        dest="spec_name",
+        default="spec",
+        help="Specification artifact name bound into the approval fingerprint (default: spec).",
+    )
+    model_approve.add_argument(
+        "--approval-name",
+        dest="approval_name",
+        default="approval",
+        help="Artifact name to save under approvals/ (default: approval).",
+    )
+    model_approve.add_argument(
+        "--reviewer",
+        default=None,
+        help="Human reviewer identifier (required when recording approval; not needed for --export-template).",
+    )
+    model_approve.add_argument(
+        "--assessments-file",
+        dest="assessments_file",
+        default=None,
+        help="Reviewed assessment JSON file (exported via --export-template or '<kind>:<id>' map).",
+    )
+    model_approve.add_argument(
+        "--export-template",
+        dest="export_template",
+        default=None,
+        help="Write a read-only element assessment JSON template initialized to UNRESOLVED (does not approve).",
+    )
+    model_approve.add_argument("--notes", default="", help="Optional human review notes recorded in the approval.")
+    model_approve.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     # featureguard verify
     verify_parser = subparsers.add_parser(
         "verify",
+        formatter_class=_RAW_HELP,
         help="Execute end-to-end verification using an approved candidate model.",
+        description=(
+            "Prerequisites: a validated spec, an approved candidate model, and (unless --no-bindings)\n"
+            "approved ActionBindings. Live HTTP verification requires an already-running target app\n"
+            "via --target <url>. Use --no-target only to compile and check authority without HTTP calls\n"
+            "(--no-target never bypasses URL safety checks for live execution)."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard verify --target http://127.0.0.1:8000 --setup-authorized --explain\n"
+            "  featureguard verify --no-target --run-id dry-run-001"
+        ),
     )
-    verify_parser.add_argument("--project-path", dest="sub_project_path", default=None)
-    verify_parser.add_argument("--spec", dest="spec_name", default="spec")
-    verify_parser.add_argument("--candidate", dest="candidate_name", default="candidate_model")
-    verify_parser.add_argument("--approval", dest="approval_name", default="approval")
-    verify_parser.add_argument("--bindings", dest="bindings_name", default="bindings")
-    verify_parser.add_argument("--no-bindings", dest="no_bindings", action="store_true")
-    verify_parser.add_argument("--target", dest="target_url", default=None)
-    verify_parser.add_argument("--no-target", dest="no_target", action="store_true")
-    verify_parser.add_argument("--setup-authorized", dest="setup_authorized", action="store_true")
+    verify_parser.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    verify_parser.add_argument("--spec", dest="spec_name", default="spec", help="Specification artifact name (default: spec).")
+    verify_parser.add_argument(
+        "--candidate",
+        dest="candidate_name",
+        default="candidate_model",
+        help="Approved candidate artifact name (default: candidate_model).",
+    )
+    verify_parser.add_argument(
+        "--approval",
+        dest="approval_name",
+        default="approval",
+        help="Approval record artifact name (default: approval).",
+    )
+    verify_parser.add_argument(
+        "--bindings",
+        dest="bindings_name",
+        default="bindings",
+        help="ActionBindings artifact name (default: bindings).",
+    )
+    verify_parser.add_argument(
+        "--no-bindings",
+        dest="no_bindings",
+        action="store_true",
+        help="Run without ActionBindings (scenarios requiring HTTP bindings will remain blocked/unexecuted).",
+    )
+    verify_parser.add_argument(
+        "--target",
+        dest="target_url",
+        default=None,
+        help="Base URL of the already-running target REST application (e.g. http://127.0.0.1:8000).",
+    )
+    verify_parser.add_argument(
+        "--no-target",
+        dest="no_target",
+        action="store_true",
+        help="Compile and check authority/setup without executing live HTTP requests.",
+    )
+    verify_parser.add_argument(
+        "--setup-authorized",
+        dest="setup_authorized",
+        action="store_true",
+        help="Explicitly authorize executing InitialStateSetup HTTP steps against the target.",
+    )
     verify_parser.add_argument(
         "--allow-private-network",
         dest="allow_private_network",
         action="store_true",
+        help="Permit targeting trusted private/RFC1918 network hosts.",
     )
-    verify_parser.add_argument("--explain", dest="explain", action="store_true")
-    verify_parser.add_argument("--model", dest="model", default=None)
-    verify_parser.add_argument("--run-id", dest="run_id", default=None)
-    verify_parser.add_argument("--overwrite", action="store_true")
+    verify_parser.add_argument(
+        "--explain",
+        dest="explain",
+        action="store_true",
+        help="Generate a non-authoritative AI explanation (M7.5B) via local Ollama.",
+    )
+    verify_parser.add_argument("--model", dest="model", default=None, help="Override configured local LLM model for --explain.")
+    verify_parser.add_argument("--run-id", dest="run_id", default=None, help="Optional artifact name for saving the verification run.")
+    verify_parser.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     # featureguard runs {list, show}
     runs_parser = subparsers.add_parser(
         "runs",
+        formatter_class=_RAW_HELP,
         help="List and inspect persisted verification runs.",
+        epilog=(
+            "Examples:\n"
+            "  featureguard runs list\n"
+            "  featureguard runs show run-001"
+        ),
     )
     runs_subparsers = runs_parser.add_subparsers(
         dest="runs_command",
@@ -229,23 +517,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     runs_list = runs_subparsers.add_parser(
         "list",
+        formatter_class=_RAW_HELP,
         help="List persisted verification runs.",
+        epilog="Example:\n  featureguard runs list --status completed",
     )
-    runs_list.add_argument("--project-path", dest="sub_project_path", default=None)
-    runs_list.add_argument("--status", dest="status_filter", default=None)
-    runs_list.add_argument("--spec-id", dest="spec_id", default=None)
+    runs_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    runs_list.add_argument("--status", dest="status_filter", default=None, help="Filter runs by workflow status (e.g. completed, blocked).")
+    runs_list.add_argument("--spec-id", dest="spec_id", default=None, help="Filter runs by specification ID.")
 
     runs_show = runs_subparsers.add_parser(
         "show",
-        help="Show detailed metadata, M4 verdict, diagnostics, and explanation for a run.",
+        formatter_class=_RAW_HELP,
+        help="Show detailed metadata, M4 verdict, diagnostics, explanation, and reports for a run.",
+        epilog="Example:\n  featureguard runs show run-001",
     )
-    runs_show.add_argument("run_id", help="Run identifier or filename.")
-    runs_show.add_argument("--project-path", dest="sub_project_path", default=None)
+    runs_show.add_argument("run_id", help="Run identifier or saved run filename.")
+    runs_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
     # featureguard report export <run_id> --format json|markdown
     report_parser = subparsers.add_parser(
         "report",
+        formatter_class=_RAW_HELP,
         help="Export sanitized verification reports.",
+        epilog="Example:\n  featureguard report export run-001 --format markdown",
     )
     report_subparsers = report_parser.add_subparsers(
         dest="report_command",
@@ -254,7 +548,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     report_export = report_subparsers.add_parser(
         "export",
+        formatter_class=_RAW_HELP,
         help="Export a verification run report in JSON or Markdown format.",
+        epilog=(
+            "Examples:\n"
+            "  featureguard report export run-001 --format json\n"
+            "  featureguard report export run-001 --format markdown --out reports\\summary.md --overwrite"
+        ),
     )
     report_export.add_argument("run_id", help="Run identifier to export.")
     report_export.add_argument(
@@ -264,34 +564,117 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["json", "markdown", "md"],
         help="Export format ('json' or 'markdown').",
     )
-    report_export.add_argument("--out", dest="output_path", default=None)
-    report_export.add_argument("--project-path", dest="sub_project_path", default=None)
-    report_export.add_argument("--overwrite", action="store_true")
+    report_export.add_argument(
+        "--out",
+        dest="output_path",
+        default=None,
+        help="Output path inside the project workspace (defaults to reports/<run_id>_report.<ext>).",
+    )
+    report_export.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    report_export.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
-    # featureguard bindings {import, show}
+    # featureguard bindings {init, import, show}
     bindings_parser = subparsers.add_parser(
         "bindings",
-        help="Import and inspect user-authored ActionBindings and InitialStateSetup.",
+        formatter_class=_RAW_HELP,
+        help="Initialize, import, and inspect user-authored ActionBindings and InitialStateSetup.",
+        description=(
+            "Manage HTTP ActionBindings mapping StateModel transitions to target endpoints.\n"
+            "Important: 'bindings init' generates '/TODO/<transition_id>' placeholders with\n"
+            "'pending_approval' status. Unapproved bindings block 'featureguard verify'."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard bindings init --candidate candidate_model --out bindings.json\n"
+            "  featureguard bindings import --file bindings.json --name bindings --overwrite\n"
+            "  featureguard bindings show bindings"
+        ),
     )
     bindings_subparsers = bindings_parser.add_subparsers(
         dest="bindings_command",
         metavar="SUBCOMMAND",
     )
 
+    bindings_init = bindings_subparsers.add_parser(
+        "init",
+        formatter_class=_RAW_HELP,
+        help="Generate an unapproved ActionBinding JSON template from a candidate model.",
+        description=(
+            "Prerequisite: a saved candidate model with transitions.\n"
+            "The output contains '/TODO/<transition_id>' placeholders and 'pending_approval'\n"
+            "status and is NOT immediately executable by 'featureguard verify'."
+        ),
+        epilog="Example:\n  featureguard bindings init --candidate candidate_model --out bindings.json",
+    )
+    bindings_init.add_argument("--candidate", dest="candidate_name", required=True, help="Candidate model artifact name.")
+    bindings_init.add_argument("--out", dest="output_path", required=True, help="Output JSON file path for the starter template.")
+    bindings_init.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    bindings_init.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
     bindings_import = bindings_subparsers.add_parser(
         "import",
+        formatter_class=_RAW_HELP,
         help="Validate and store user-authored ActionBindings from a JSON file.",
+        description=(
+            "Validates schema and rejects plaintext credentials in headers.\n"
+            "Imported bindings retain their 'approval_status' ('approved' required for 'verify')."
+        ),
+        epilog="Example:\n  featureguard bindings import --file bindings.json --name bindings --overwrite",
     )
-    bindings_import.add_argument("--file", dest="file_path", required=True)
-    bindings_import.add_argument("--name", dest="bindings_name", default="bindings")
-    bindings_import.add_argument("--project-path", dest="sub_project_path", default=None)
-    bindings_import.add_argument("--overwrite", action="store_true")
+    bindings_import.add_argument("--file", dest="file_path", required=True, help="Path to the ActionBindings JSON file.")
+    bindings_import.add_argument("--name", dest="bindings_name", default="bindings", help="Artifact name under bindings/ (default: bindings).")
+    bindings_import.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    bindings_import.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     bindings_show = bindings_subparsers.add_parser(
         "show",
+        formatter_class=_RAW_HELP,
         help="Display persisted ActionBindings and InitialStateSetup metadata.",
+        epilog="Example:\n  featureguard bindings show bindings",
     )
-    bindings_show.add_argument("bindings_name", nargs="?", default="bindings")
-    bindings_show.add_argument("--project-path", dest="sub_project_path", default=None)
+    bindings_show.add_argument("bindings_name", nargs="?", default="bindings", help="Bindings artifact name (default: bindings).")
+    bindings_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    # featureguard config {show, init, validate}
+    config_parser = subparsers.add_parser(
+        "config",
+        formatter_class=_RAW_HELP,
+        help="Inspect, initialize, and validate FeatureGuard configuration.",
+        description="Inspect configuration precedence (CLI > project > env > global > defaults) without exposing secrets.",
+        epilog=(
+            "Examples:\n"
+            "  featureguard config init\n"
+            "  featureguard config show\n"
+            "  featureguard config validate"
+        ),
+    )
+    config_subparsers = config_parser.add_subparsers(
+        dest="config_command",
+        metavar="SUBCOMMAND",
+    )
+
+    config_show = config_subparsers.add_parser(
+        "show",
+        formatter_class=_RAW_HELP,
+        help="Display configuration locations, precedence, and secret-safe effective values.",
+        epilog="Example:\n  featureguard config show --json",
+    )
+    config_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    config_init = config_subparsers.add_parser(
+        "init",
+        formatter_class=_RAW_HELP,
+        help="Create a default global configuration file.",
+        epilog="Example:\n  featureguard config init --overwrite",
+    )
+    config_init.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    config_validate = config_subparsers.add_parser(
+        "validate",
+        formatter_class=_RAW_HELP,
+        help="Validate global and optional project configuration.",
+        epilog="Example:\n  featureguard --project-path .\\OrdersDemo config validate",
+    )
+    config_validate.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
     return parser

@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 
-from featureguard.models import ExecutionTrace, StepObservation, TestSequence, TestStep
+from featureguard.models import ExecutionTrace, StepObservation, TestSequence
 from featureguard.runner.config import RunnerLimits
 from featureguard.runner.pinning import PinnedHTTPTransport
 from featureguard.runner.variables import (

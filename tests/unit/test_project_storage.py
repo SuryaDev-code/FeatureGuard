@@ -20,7 +20,6 @@ from featureguard.project import (
     artifact_exists,
     create_project,
     get_project_info,
-    list_artifacts,
     load_artifact,
     load_global_user_config,
     open_project,

@@ -25,11 +25,17 @@ FeatureGuard independently verifies whether an AI-generated REST application sat
 - Python `>=3.13` (verified on Python `3.14.3`)
 - Local [Ollama](https://ollama.com/) server if running live AI extraction/enrichment/explanation (optional for deterministic workflows)
 
-### Editable Install
+### Install from Local Source or Wheel
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m pip install .
+```
+
+For development and running the test suite (editable install with test dependencies):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"
 ```
 
 Verify the installed entry point from any directory:
@@ -82,6 +88,7 @@ featureguard --project-path C:\Projects\OrdersDemo report export run-001 --forma
 ## CLI Reference
 
 Global flags (before the subcommand):
+- `--version`: Print the installed FeatureGuard version and exit.
 - `--project-path <dir>`: Explicit project workspace path (falls back to `featureguard.json` in the current working directory if present).
 - `--json`: Emit machine-readable JSON output.
 
@@ -96,16 +103,20 @@ Registered commands:
 | `featureguard requirements analyze [--file <path>] [--spec-name <name>] [--model <name>]` | Extract and ground requirements into a validated `ExpectedBehaviourSpec`. |
 | `featureguard requirements list` | List saved requirement specifications and clarification status. |
 | `featureguard requirements show [<spec_name>]` | Display requirements, provenance badges, invariants, ambiguities, and clarifications. |
-| `featureguard requirements review [<spec_name>] [--answer-file <json>] [--overwrite]` | Resolve open ambiguities and persist updated specification. |
+| `featureguard requirements review [<spec_name>] [--answer-file <json> \| --export-template <json>] [--overwrite]` | Resolve open ambiguities, or export a pending clarification answer template without fabricating answers. |
 | `featureguard model generate [<spec_name>] [--ai] [--candidate-name <name>] [--model <name>]` | Build deterministic `StateModel` skeleton or AI-enriched unapproved candidate. |
 | `featureguard model inspect [<candidate_name>]` | Inspect candidate entities, variables, transitions, assessments, and approval state. |
-| `featureguard model approve [<candidate_name>] --reviewer <id> [--assessments-file <json>]` | Perform explicit per-element review and persist `ModelApprovalRecord`. |
+| `featureguard model approve [<candidate_name>] (--reviewer <id> [--assessments-file <json>] \| --export-template <json>) [--overwrite]` | Perform explicit per-element review and persist `ModelApprovalRecord`, or export an unapproved `UNRESOLVED` assessment template. |
+| `featureguard bindings init --candidate <name> --out <json> [--overwrite]` | Generate an unapproved (`pending_approval`) `ActionBinding` JSON template from a candidate model's transitions. |
 | `featureguard bindings import --file <json> [--name <name>] [--overwrite]` | Strictly validate and store user-authored `ActionBinding`s and optional `InitialStateSetup`. |
 | `featureguard bindings show [<name>]` | Display persisted bindings and setup metadata without exposing secrets. |
 | `featureguard verify [--target <url> \| --no-target] [--setup-authorized] [--explain]` | Execute Path C verification and persist `RunRecord`. |
 | `featureguard runs list [--status <status>] [--spec-id <id>]` | List persisted runs with strict deserialization. |
 | `featureguard runs show <run_id>` | Display run metadata, M4 verdict, diagnostics, explanation, and available reports. |
 | `featureguard report export <run_id> --format json\|markdown [--out <path>] [--overwrite]` | Export sanitized JSON or Markdown report under the project workspace. |
+| `featureguard config show` | Display configuration locations, precedence, and secret-safe effective values. |
+| `featureguard config init [--overwrite]` | Create a default global configuration file. |
+| `featureguard config validate` | Validate global and optional project configuration. |
 
 ### Exit Codes
 - `0`: Success (`OK` / `pass` / `compiled_no_target` / healthy `doctor`).
@@ -133,9 +144,11 @@ Precedence (highest to lowest):
 ## Human Approval Workflow
 
 1. AI-enriched StateFlow models start as unapproved (`AI_PROPOSED_UNREVIEWED`).
-2. `featureguard model approve` requires an explicit `--reviewer` and a per-element decision (`confirm`, `reject`, or `unresolved`) for **every** `ElementSupportAssessment`.
-3. `create_approval_record` binds a SHA-256 `approval_fingerprint` to the canonical `StateModel`, reconciled assessments, specification hashes, candidate ID/version, and resource limits.
-4. Any subsequent modification to the candidate invalidates prior approvals; `featureguard verify` fails closed if approval is missing or stale.
+2. Template helpers (`requirements review --export-template`, `model approve --export-template`, and `bindings init`) only generate unapproved/unresolved starting points (`resolved: false`, `UNRESOLVED`, `pending_approval`) for human authoring; they never fabricate answers or auto-approve.
+3. `featureguard model approve` requires an explicit `--reviewer` and a per-element decision (`confirm`, `reject`, or `unresolved`) for **every** `ElementSupportAssessment`.
+4. `create_approval_record` binds a SHA-256 `approval_fingerprint` to the canonical `StateModel`, reconciled assessments, specification hashes, candidate ID/version, and resource limits.
+5. Any subsequent modification to the candidate invalidates prior approvals; `featureguard verify` fails closed if approval is missing or stale.
+6. Contextual CLI next-step guidance (`[NEXT]` / `[ATTENTION]` / `[BLOCKED]` and JSON `next_steps`) is strictly informational, reflects persisted state, never auto-executes commands, and never bypasses human approval or M4 verdicts.
 
 ---
 
@@ -147,3 +160,15 @@ Precedence (highest to lowest):
 - **No Plaintext Secrets:** `ActionBinding` headers containing sensitive keys must use `{{var}}` placeholders; runtime secret injection beyond extracted variables/placeholders is not persisted to disk.
 - **Deterministic Model Persistence:** `featureguard model generate` without `--ai` builds and displays the deterministic `StateModel` skeleton without saving a separate candidate artifact (`models/` stores `StateModelEnrichmentResult` candidates).
 - **Report Formats:** Only sanitized JSON and Markdown exports are supported (no HTML/PDF).
+
+---
+
+## Verification Verdicts (M4 Authority)
+
+FeatureGuard reports evidence from the M4 Independent Verification Oracle rather than claiming universal correctness:
+
+- **`IMPLEMENTED`:** All evaluated M4 assertions for the requirement passed against observed runtime HTTP responses (covers only the tested scenarios).
+- **`PARTIALLY_IMPLEMENTED`:** Some expected behavior passed runtime assertions while at least one assertion failed or lacked sufficient evidence.
+- **`MISSING`:** Executable runtime verification observed concrete M4 assertion failures indicating expected behavior was not satisfied.
+- **`UNVERIFIED`:** Available evidence is insufficient to determine whether the behavior is implemented (for example `--no-target`, unapproved bindings, ambiguous specifications, or unreachable targets). **`UNVERIFIED` does NOT mean `MISSING`.**
+- **Advisory Evidence:** M5 static code intelligence is strictly advisory and does not establish runtime behavior; M7.5B AI explanations are non-authoritative and never override M4 verdicts.

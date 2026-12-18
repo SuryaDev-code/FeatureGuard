@@ -7,7 +7,7 @@ from typing import Any
 from featureguard.cli.commands.project import resolve_project_path
 from featureguard.cli.errors import ExitCode
 from featureguard.cli.output import OutputWriter
-from featureguard.services import ReportService, VerificationService
+from featureguard.services import ReportService, VerificationService, explain_verification_report
 
 
 def handle_runs_list(
@@ -120,6 +120,7 @@ def handle_runs_show(
         if rec.explanation_result is not None
         else None
     )
+    verdict_summary = explain_verification_report(rec)
 
     if output.json_mode:
         output.emit_json(
@@ -167,6 +168,7 @@ def handle_runs_show(
                     else None
                 ),
                 "available_reports": matching_reports,
+                "verdict_summary": verdict_summary,
             }
         )
     else:
@@ -181,15 +183,11 @@ def handle_runs_show(
         output.heading("AUTHORITATIVE VERIFICATION RESULTS (M4)")
         if report is None:
             output.status_line("warn", "No M4 verification report recorded.")
+            output.emit_verdict_summary(verdict_summary)
         else:
             output.field("Report ID", report.report_id)
             output.field("Overall Verdict", report.overall_verdict.value)
-            for r in report.requirement_results:
-                level = "ok" if r.verdict.value == "pass" else "fail"
-                output.status_line(
-                    level,
-                    f"{r.requirement_id}: verdict={r.verdict.value}, status={r.implementation_status.value}",
-                )
+            output.emit_verdict_summary(verdict_summary)
 
         if rec.diagnostics:
             output.heading("Diagnostics")

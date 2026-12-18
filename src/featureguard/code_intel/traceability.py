@@ -104,7 +104,6 @@ _STOPWORDS = frozenset(
         "bool",
         "float",
         "dict",
-        "list",
     }
 )
 

@@ -1,6 +1,6 @@
 """Safe filesystem path containment and atomic JSON persistence (M8.1)."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 import os
 from pathlib import Path
@@ -189,15 +189,20 @@ def read_strict_json_file(
     return parse_strict_json_bytes(raw_bytes, max_bytes=max_bytes)
 
 
-def write_atomic_json_file(
+def write_atomic_json_value(
     file_path: Path,
-    payload: Mapping[str, Any],
+    payload: Mapping[str, Any] | Sequence[Any],
     *,
     overwrite: bool = False,
 ) -> None:
-    """Deterministically serialize ``payload`` as UTF-8 JSON and write atomically via os.replace."""
-    if not isinstance(payload, Mapping):
-        raise ProjectStorageError("JSON payload must be a mapping.")
+    """Deterministically serialize a JSON object/array as UTF-8 and write atomically via os.replace."""
+    if isinstance(payload, Mapping):
+        serializable: dict[str, Any] | list[Any] = dict(payload)
+    elif isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
+        serializable = list(payload)
+    else:
+        raise ProjectStorageError("JSON payload must be a mapping or sequence.")
+
     if file_path.exists() or os.path.lexists(file_path):
         try:
             st = os.lstat(file_path)
@@ -218,7 +223,7 @@ def write_atomic_json_file(
 
     try:
         encoded = json.dumps(
-            dict(payload),
+            serializable,
             sort_keys=True,
             indent=2,
             ensure_ascii=False,
@@ -252,6 +257,18 @@ def write_atomic_json_file(
                 tmp_path.unlink()
             except OSError:
                 pass
+
+
+def write_atomic_json_file(
+    file_path: Path,
+    payload: Mapping[str, Any],
+    *,
+    overwrite: bool = False,
+) -> None:
+    """Deterministically serialize ``payload`` as UTF-8 JSON and write atomically via os.replace."""
+    if not isinstance(payload, Mapping):
+        raise ProjectStorageError("JSON payload must be a mapping.")
+    write_atomic_json_value(file_path, payload, overwrite=overwrite)
 
 
 def save_artifact(

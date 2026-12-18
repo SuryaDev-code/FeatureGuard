@@ -54,7 +54,6 @@ from featureguard.stateflow.models import (
 )
 from featureguard.stateflow.validator import (
     StateModelValidationResult,
-    StateValidationIssue,
     ValidationIssueSeverity,
     validate_state_model,
 )

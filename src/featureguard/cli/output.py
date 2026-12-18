@@ -1,6 +1,6 @@
 """Terminal output formatting and JSON output helpers (M8.3)."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 import sys
 from typing import Any, TextIO
@@ -75,5 +75,73 @@ class OutputWriter:
         )
         self._write_line(self._stdout, encoded)
 
-    def error(self, message: str) -> None:
+    def error(self, message: str, *, hint: str | None = None) -> None:
         self._write_line(self._stderr, f"[ERROR] {message}")
+        if hint:
+            self._write_line(self._stderr, f"[HINT] {hint}")
+
+    def emit_guidance(self, steps: Sequence[Any]) -> None:
+        """Render concise, state-aware next-step guidance in human-readable mode."""
+        if self.json_mode or not steps:
+            return
+        badge_map = {
+            "info": "[INFO]",
+            "attention": "[ATTENTION]",
+            "blocked": "[BLOCKED]",
+        }
+        for step in steps:
+            priority = str(getattr(step, "priority", "info")).lower()
+            badge = badge_map.get(priority, "[INFO]")
+            message = str(getattr(step, "message", ""))
+            command = getattr(step, "command", None)
+            reason = getattr(step, "reason", None)
+            self._write_line(self._stdout, f"{badge} {message}")
+            if reason:
+                self._write_line(self._stdout, f"       {reason}")
+            if command:
+                self._write_line(self._stdout, f"[NEXT] Run: {command}")
+
+    def emit_verdict_summary(self, summary: Mapping[str, Any]) -> None:
+        """Render M4 verdict explanations, evidence counts, and limitations in terminal mode."""
+        if self.json_mode:
+            return
+        req_exps = summary.get("requirement_explanations") or []
+        for item in req_exps:
+            status_val = str(item.get("implementation_status", "unverified")).upper()
+            oracle_verdict = str(item.get("oracle_verdict", "unknown"))
+            req_id = str(item.get("requirement_id", ""))
+            level = "ok" if oracle_verdict == "pass" else "warn" if status_val == "UNVERIFIED" else "fail"
+            self.status_line(level, f"{req_id}: {status_val} (M4 verdict={oracle_verdict})")
+            self.field("Explanation", item.get("explanation", ""))
+            counts = item.get("assertion_counts") or {}
+            self.field(
+                "Assertions",
+                f"passed={counts.get('passed', 0)}, failed={counts.get('failed', 0)}, "
+                f"unverified={counts.get('unverified', 0)} (total={counts.get('total', 0)})",
+            )
+            for label, key in (
+                ("Passed Evidence", "passed_assertions"),
+                ("Unmet Evidence", "unmet_assertions"),
+                ("Unverified Evidence", "unverified_assertions"),
+            ):
+                ev_items = item.get(key) or []
+                for ev in ev_items[:3]:
+                    cit = f" [{ev['citation']}]" if ev.get("citation") else ""
+                    self.field(label, f"{ev['assertion_id']} ({ev['claim_ref']}): {ev['reason']}{cit}")
+            for lim in item.get("limitations") or []:
+                self.field("Limitation", lim)
+            if item.get("investigation_next"):
+                self.field("Investigate", item["investigation_next"])
+
+        limitations = summary.get("limitations") or []
+        if limitations:
+            self.heading("Run Limitations")
+            for lim in limitations:
+                self.status_line("warn", str(lim))
+
+        defs = summary.get("verdict_definitions") or {}
+        if req_exps and isinstance(defs, Mapping):
+            self.heading("Verdict Definitions (M4 Authority)")
+            for key in ("implemented", "partially_implemented", "missing", "unverified"):
+                if key in defs:
+                    self.field(key.upper(), defs[key])

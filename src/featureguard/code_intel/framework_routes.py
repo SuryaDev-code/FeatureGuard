@@ -21,7 +21,6 @@ from featureguard.code_intel.models import (
     FrameworkKind,
     RouteEvidence,
     ScanIssue,
-    ScanIssueSeverity,
 )
 
 

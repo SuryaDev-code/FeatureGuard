@@ -8,8 +8,9 @@ from urllib.parse import urlsplit
 
 from featureguard.cli.commands.project import resolve_project_path
 from featureguard.cli.errors import CLIError, ExitCode
+from featureguard.cli.guidance import GuidanceStep, serialize_guidance
 from featureguard.cli.output import OutputWriter
-from featureguard.services import ProjectService, VerificationService
+from featureguard.services import ProjectService, VerificationService, explain_verification_report
 
 
 def _sanitize_target_url(url: str | None) -> str | None:
@@ -45,14 +46,19 @@ def handle_verify(
     target_url: str | None = getattr(args, "target_url", None)
     no_target = bool(getattr(args, "no_target", False))
     if target_url is not None and no_target:
-        raise CLIError("Cannot pass both --target and --no-target.", ExitCode.INVALID_USAGE)
+        raise CLIError(
+            "Cannot pass both --target and --no-target.",
+            ExitCode.INVALID_USAGE,
+            hint="Pass either --target <url> to test a live app, or --no-target to compile without HTTP execution.",
+        )
 
     handle = project_service.open_project(project_path)
     effective_url = None if no_target else (target_url or handle.config.target_base_url)
     if not no_target and not effective_url:
         raise CLIError(
-            "Target URL is required (pass --target <url> or --no-target).",
+            "No target application URL configured.",
             ExitCode.INVALID_USAGE,
+            hint="Supply --target http://127.0.0.1:<port> for a locally running app, pass --no-target, or set target_base_url in featureguard.json.",
         )
 
     spec_name: str = getattr(args, "spec_name", "spec") or "spec"
@@ -96,6 +102,77 @@ def handle_verify(
     explanation_available = bool(
         record.explanation_result is not None and record.explanation_result.explanation is not None
     )
+    verdict_summary = explain_verification_report(record)
+
+    diag_codes = {d.code for d in record.diagnostics}
+    status_val = record.status.value
+    verify_steps: list[GuidanceStep] = []
+    if status_val == "completed" and overall_verdict == "pass":
+        verify_steps.append(
+            GuidanceStep(
+                priority="info",
+                message="Verification passed; inspect full details or export a report.",
+                command=f"featureguard runs show {record.workflow_id}",
+            )
+        )
+        verify_steps.append(
+            GuidanceStep(
+                priority="info",
+                message="Export a sanitized Markdown or JSON report.",
+                command=f"featureguard report export {record.workflow_id} --format markdown",
+            )
+        )
+    elif status_val == "compiled_no_target":
+        verify_steps.append(
+            GuidanceStep(
+                priority="info",
+                message="Compiled and checked authority without HTTP execution (--no-target).",
+                command=f"featureguard runs show {record.workflow_id}",
+            )
+        )
+    elif "blocked" in status_val or any("UNAPPROVED" in code or "BLOCKED" in code for code in diag_codes):
+        if "UNAPPROVED_ACTION_BINDING" in diag_codes:
+            verify_steps.append(
+                GuidanceStep(
+                    priority="blocked",
+                    message="Verification blocked by unapproved ActionBindings.",
+                    command=f"featureguard bindings show {bindings_name or 'bindings'}",
+                    reason="Approve bindings with real HTTP endpoints and re-import before verifying.",
+                )
+            )
+        elif record.model_approval_verified is False:
+            verify_steps.append(
+                GuidanceStep(
+                    priority="blocked",
+                    message="Verification blocked because model approval is missing or invalid.",
+                    command=f"featureguard model inspect {candidate_name} --approval-name {approval_name}",
+                )
+            )
+        else:
+            verify_steps.append(
+                GuidanceStep(
+                    priority="blocked",
+                    message=f"Verification blocked (status={status_val}).",
+                    command=f"featureguard runs show {record.workflow_id}",
+                    reason="Resolve the reported diagnostics before re-running verification.",
+                )
+            )
+    else:
+        verify_steps.append(
+            GuidanceStep(
+                priority="attention",
+                message=f"Verification finished with status '{status_val}' and verdict '{overall_verdict or 'none'}'.",
+                command=f"featureguard runs show {record.workflow_id}",
+                reason="Inspect requirement results and diagnostics to investigate failures or unverified items.",
+            )
+        )
+        verify_steps.append(
+            GuidanceStep(
+                priority="info",
+                message="Export a verification report for review.",
+                command=f"featureguard report export {record.workflow_id} --format markdown",
+            )
+        )
 
     if output.json_mode:
         output.emit_json(
@@ -132,6 +209,8 @@ def handle_verify(
                 ],
                 "explanation_requested": record.explanation_requested,
                 "explanation_available": explanation_available,
+                "verdict_summary": verdict_summary,
+                "next_steps": serialize_guidance(verify_steps),
             }
         )
     else:
@@ -152,16 +231,11 @@ def handle_verify(
         output.heading("AUTHORITATIVE VERIFICATION RESULTS (M4)")
         if report is None:
             output.status_line("warn", "No M4 verification report produced.")
+            output.emit_verdict_summary(verdict_summary)
         else:
             verdict_level = "ok" if report.overall_verdict.value == "pass" else "fail"
             output.status_line(verdict_level, f"Overall Verdict: {report.overall_verdict.value}")
-            for req in report.requirement_results:
-                req_level = "ok" if req.verdict.value == "pass" else "fail"
-                output.status_line(
-                    req_level,
-                    f"{req.requirement_id}: verdict={req.verdict.value}, "
-                    f"status={req.implementation_status.value}",
-                )
+            output.emit_verdict_summary(verdict_summary)
 
         if record.diagnostics:
             output.heading("Diagnostics")
@@ -182,6 +256,7 @@ def handle_verify(
             )
         else:
             output.status_line("info", "Explanation not requested.")
+        output.emit_guidance(verify_steps)
 
     if no_target and record.status.value == "compiled_no_target":
         return int(ExitCode.OK)

@@ -13,6 +13,9 @@ from featureguard.services.model_service import ModelReviewService
 from featureguard.services.models import (
     ApprovalServiceResult,
     CandidateModelServiceResult,
+    ConfigShowResult,
+    ConfigValidationIssue,
+    ConfigValidationResult,
     DOMAIN_SERIALIZATION_VERSION,
     DoctorCheckItem,
     DoctorReport,
@@ -40,11 +43,19 @@ from featureguard.services.serialization import (
     serialize_spec,
     serialize_verification_report,
 )
+from featureguard.services.verdict_explainer import (
+    VERDICT_DEFINITIONS,
+    explain_requirement_result,
+    explain_verification_report,
+)
 from featureguard.services.verification_service import VerificationService
 
 __all__ = [
     "ApprovalServiceResult",
     "CandidateModelServiceResult",
+    "ConfigShowResult",
+    "ConfigValidationIssue",
+    "ConfigValidationResult",
     "DOMAIN_SERIALIZATION_VERSION",
     "DoctorCheckItem",
     "DoctorReport",
@@ -61,7 +72,10 @@ __all__ = [
     "ServiceNotFoundError",
     "ServiceSerializationError",
     "ServiceValidationError",
+    "VERDICT_DEFINITIONS",
     "VerificationService",
+    "explain_requirement_result",
+    "explain_verification_report",
     "deserialize_action_bindings",
     "deserialize_approval_record",
     "deserialize_enrichment_result",

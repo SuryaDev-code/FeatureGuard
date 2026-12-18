@@ -1,7 +1,6 @@
 """Unit tests for M8.2 Application Service Layer."""
 
 from dataclasses import replace
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -66,7 +65,6 @@ from featureguard.stateflow import (
     ElementSupportAssessment,
     SemanticSupportStatus,
     StateEntity,
-    StateModel,
 )
 
 

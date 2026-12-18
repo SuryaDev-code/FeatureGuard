@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from featureguard.cli.errors import CLIError, ExitCode
+from featureguard.cli.guidance import GuidanceStep, serialize_guidance
 from featureguard.cli.output import OutputWriter
 from featureguard.services import ProjectService
 
@@ -35,6 +36,18 @@ def handle_init(
         target_path = base_dir / cleaned_name
 
     handle = project_service.create_project(target_path, cleaned_name)
+    steps = [
+        GuidanceStep(
+            priority="info",
+            message="Verify workspace and local environment.",
+            command=f"featureguard --project-path {handle.root_path} doctor",
+        ),
+        GuidanceStep(
+            priority="info",
+            message="Analyze a UTF-8 requirements file once prepared.",
+            command=f"featureguard --project-path {handle.root_path} requirements analyze --file <reqs.txt>",
+        ),
+    ]
 
     if output.json_mode:
         payload: dict[str, object] = {
@@ -44,6 +57,7 @@ def handle_init(
             "root_path": str(handle.root_path),
             "schema_version": handle.metadata.schema_version,
             "featureguard_version": handle.metadata.featureguard_version,
+            "next_steps": serialize_guidance(steps),
         }
         if description is not None:
             payload["description"] = description.strip()
@@ -57,5 +71,6 @@ def handle_init(
         output.field("FeatureGuard Version", handle.metadata.featureguard_version)
         if description is not None:
             output.field("Description", description.strip())
+        output.emit_guidance(steps)
 
     return int(ExitCode.OK)

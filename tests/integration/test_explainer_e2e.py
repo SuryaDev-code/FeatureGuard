@@ -1,6 +1,5 @@
 """End-to-end integration tests for M7.5B read-only verification result explainer."""
 
-import copy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import threading

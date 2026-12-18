@@ -518,7 +518,7 @@ class TestOrchestratorE2E(unittest.TestCase):
         assert res_done.verification_report is not None
         self.assertEqual(res_done.verification_report.overall_verdict, OracleVerdictKind.PASS)
         self.assertEqual(
-            {r.requirement_id: r.implementation_status for r in res.verification_report.requirement_results},
+            {r.requirement_id: r.implementation_status for r in res_done.verification_report.requirement_results},
             {"REQ-001": ImplementationStatus.IMPLEMENTED, "REQ-002": ImplementationStatus.IMPLEMENTED},
         )
 
@@ -632,7 +632,7 @@ class TestOrchestratorE2E(unittest.TestCase):
         assert res.verification_report is not None
         self.assertEqual(res.verification_report.overall_verdict, OracleVerdictKind.PASS)
 
-    def test_e2e_ai_enrichment_approval_and_oracle_execution(self) -> None:
+    def test_e2e_ai_enrichment_approval_and_oracle_execution_with_enrichment_provider(self) -> None:
         from dataclasses import replace as dc_replace
 
         spec, _, setup, bindings = _build_e2e_inputs()

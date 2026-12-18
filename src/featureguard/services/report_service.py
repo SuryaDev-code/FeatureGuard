@@ -16,6 +16,7 @@ from featureguard.project import (
 from featureguard.services.errors import ServiceNotFoundError, ServiceValidationError
 from featureguard.services.models import DOMAIN_SERIALIZATION_VERSION, RunRecord
 from featureguard.services.serialization import serialize_run_record
+from featureguard.services.verdict_explainer import explain_verification_report
 from featureguard.services.verification_service import VerificationService
 
 _SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -108,6 +109,7 @@ class ReportService:
             "featureguard_version": FEATUREGUARD_COMPAT_VERSION,
             "schema_version": DOMAIN_SERIALIZATION_VERSION,
             "run_record": serialize_run_record(record),
+            "verdict_summary": explain_verification_report(record),
         }
 
         if output_path is not None:
@@ -154,6 +156,7 @@ class ReportService:
             "## AUTHORITATIVE VERIFICATION RESULTS",
         ]
 
+        verdict_summary = explain_verification_report(record)
         report = record.verification_report
         if report is None:
             lines.append("No M4 verification report was produced for this run.")
@@ -167,16 +170,53 @@ class ReportService:
                     "### Requirement Results",
                 ]
             )
-            for req in report.requirement_results:
-                assertion_count = len(req.setup_assertion_results) + len(
-                    req.target_assertion_results
-                )
+            req_exps = verdict_summary.get("requirement_explanations") or []
+            for exp_item in req_exps:
+                counts = exp_item.get("assertion_counts") or {}
                 lines.append(
-                    f"- `{_safe_text(req.requirement_id, 64)}`: "
-                    f"verdict=`{req.verdict.value}`, "
-                    f"status=`{req.implementation_status.value}`, "
-                    f"assertions={assertion_count}"
+                    f"- `{_safe_text(str(exp_item['requirement_id']), 64)}`: "
+                    f"verdict=`{exp_item['oracle_verdict']}`, "
+                    f"status=`{exp_item['implementation_status']}`, "
+                    f"assertions=(passed={counts.get('passed', 0)}, "
+                    f"failed={counts.get('failed', 0)}, "
+                    f"unverified={counts.get('unverified', 0)})"
                 )
+                lines.append(f"  - **Explanation**: {_safe_text(str(exp_item['explanation']), 400)}")
+                for ev in (exp_item.get("unmet_assertions") or [])[:3]:
+                    cit = f" [{_safe_text(str(ev['citation']), 120)}]" if ev.get("citation") else ""
+                    lines.append(
+                        f"  - **Unmet Assertion**: `{_safe_text(str(ev['assertion_id']), 64)}` "
+                        f"(`{_safe_text(str(ev['claim_ref']), 64)}`): "
+                        f"{_safe_text(str(ev['reason']), 240)}{cit}"
+                    )
+                for ev in (exp_item.get("unverified_assertions") or [])[:3]:
+                    cit = f" [{_safe_text(str(ev['citation']), 120)}]" if ev.get("citation") else ""
+                    lines.append(
+                        f"  - **Unverified Assertion**: `{_safe_text(str(ev['assertion_id']), 64)}` "
+                        f"(`{_safe_text(str(ev['claim_ref']), 64)}`): "
+                        f"{_safe_text(str(ev['reason']), 240)}{cit}"
+                    )
+                for lim in exp_item.get("limitations") or []:
+                    lines.append(f"  - **Limitation**: {_safe_text(str(lim), 240)}")
+                if exp_item.get("investigation_next"):
+                    lines.append(
+                        f"  - **Next Investigation**: {_safe_text(str(exp_item['investigation_next']), 240)}"
+                    )
+
+        limitations = verdict_summary.get("limitations") or []
+        if limitations:
+            lines.extend(["", "### Run Limitations"])
+            for lim in limitations:
+                lines.append(f"- {_safe_text(str(lim), 240)}")
+
+        defs = verdict_summary.get("verdict_definitions") or {}
+        if defs:
+            lines.extend(["", "### Verdict Definitions & Evidence Rules"])
+            for key in ("implemented", "partially_implemented", "missing", "unverified"):
+                if key in defs:
+                    lines.append(f"- **`{key.upper()}`**: {_safe_text(str(defs[key]), 240)}")
+            for note in verdict_summary.get("notes") or []:
+                lines.append(f"- {_safe_text(str(note), 240)}")
 
         if record.diagnostics:
             lines.extend(["", "## Diagnostics"])

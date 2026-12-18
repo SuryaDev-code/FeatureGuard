@@ -15,6 +15,7 @@ from featureguard.project import (
     load_artifact,
     open_project,
     save_artifact,
+    write_atomic_json_value,
 )
 from featureguard.requirements import (
     ClarificationError,
@@ -324,6 +325,59 @@ class RequirementReviewService:
             raise ServiceValidationError(str(exc)) from exc
 
         return self._build_service_result(target_name, updated_spec, None)
+
+    def export_clarification_template(
+        self,
+        project_root: str | Path,
+        output_path: str | Path,
+        *,
+        spec_name: str = "spec",
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Export a pending clarification answer template without fabricating answers."""
+        if not str(output_path).strip():
+            raise ServiceValidationError("Template output path cannot be empty.")
+        try:
+            handle = open_project(project_root)
+        except ProjectNotFoundError as exc:
+            raise ServiceNotFoundError(str(exc)) from exc
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        ambiguities = self.list_open_ambiguities(handle.root_path, spec_name=spec_name)
+        if not ambiguities:
+            return {
+                "exported": False,
+                "spec_name": spec_name,
+                "ambiguity_count": 0,
+                "output_path": None,
+            }
+
+        items = [
+            {
+                "clarification_id": f"CLR-{idx:03d}",
+                "requirement_id": amb["requirement_id"],
+                "question": amb["question_for_user"],
+                "answer": "",
+                "target_field": "expected_outcomes",
+                "resolved": False,
+            }
+            for idx, amb in enumerate(ambiguities, start=1)
+        ]
+
+        target = Path(output_path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic_json_value(target, items, overwrite=overwrite)
+        except (OSError, ProjectError) as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        return {
+            "exported": True,
+            "spec_name": spec_name,
+            "ambiguity_count": len(items),
+            "output_path": str(target),
+        }
 
     def apply_clarification_dicts(
         self,

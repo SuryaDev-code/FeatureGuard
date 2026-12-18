@@ -2,7 +2,13 @@
 
 from featureguard.cli.commands.bindings import (
     handle_bindings_import,
+    handle_bindings_init,
     handle_bindings_show,
+)
+from featureguard.cli.commands.config import (
+    handle_config_init,
+    handle_config_show,
+    handle_config_validate,
 )
 from featureguard.cli.commands.doctor import handle_doctor
 from featureguard.cli.commands.init import handle_init
@@ -28,7 +34,11 @@ from featureguard.cli.commands.verify import handle_verify
 
 __all__ = [
     "handle_bindings_import",
+    "handle_bindings_init",
     "handle_bindings_show",
+    "handle_config_init",
+    "handle_config_show",
+    "handle_config_validate",
     "handle_doctor",
     "handle_init",
     "handle_model_approve",

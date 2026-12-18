@@ -48,7 +48,6 @@ from featureguard.stateflow.models import (
     InitialValueSpec,
     ObservationExpectation,
     SetupStepBinding,
-    StateEntity,
     StateModel,
 )
 

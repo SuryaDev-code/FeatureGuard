@@ -1,5 +1,7 @@
 """FeatureGuard package."""
 
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
 from featureguard.orchestrator import (
     CodeIntelSummary,
     CompilationSummary,
@@ -27,5 +29,16 @@ __all__ = [
     "StageSummary",
     "StateFlowSummary",
     "WorkflowStatus",
+    "__version__",
     "run_verification_workflow",
 ]
+
+
+def _resolve_version() -> str:
+    try:
+        return _pkg_version("featureguard")
+    except PackageNotFoundError:
+        return "0.1.0"
+
+
+__version__: str = _resolve_version()

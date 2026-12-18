@@ -9,6 +9,7 @@ from typing import Any, TextIO
 
 from featureguard.cli.commands.project import resolve_project_path
 from featureguard.cli.errors import CLIError, ExitCode
+from featureguard.cli.guidance import GuidanceStep, serialize_guidance
 from featureguard.cli.output import OutputWriter
 from featureguard.services import ProjectService, RequirementReviewService
 
@@ -90,6 +91,25 @@ def handle_requirements_analyze(
         overwrite=overwrite,
     )
 
+    if result.clarification_needed:
+        amb_count = sum(len(req.ambiguities) for req in result.spec.requirements)
+        analyze_steps = [
+            GuidanceStep(
+                priority="attention",
+                message=f"{amb_count} clarification(s) require human review.",
+                command=f"featureguard requirements review {result.spec_name} --export-template clarifications.json",
+                reason="Resolve open ambiguities before modeling.",
+            )
+        ]
+    else:
+        analyze_steps = [
+            GuidanceStep(
+                priority="info",
+                message="No pending clarifications; generate a StateFlow model next.",
+                command=f"featureguard model generate {result.spec_name} --ai",
+            )
+        ]
+
     if output.json_mode:
         meta_dict = None
         if result.metadata is not None:
@@ -112,6 +132,7 @@ def handle_requirements_analyze(
                 "clarification_needed": result.clarification_needed,
                 "unresolved_requirement_ids": list(result.unresolved_requirement_ids),
                 "metadata": meta_dict,
+                "next_steps": serialize_guidance(analyze_steps),
             }
         )
     else:
@@ -134,6 +155,7 @@ def handle_requirements_analyze(
                     )
         else:
             output.status_line("ok", "All extracted requirements are clear.")
+        output.emit_guidance(analyze_steps)
 
     return int(ExitCode.OK)
 
@@ -368,6 +390,58 @@ def handle_requirements_review(
     assert project_path is not None
 
     spec_name: str = args.spec_name
+    export_template = getattr(args, "export_template", None)
+    answer_file = getattr(args, "answer_file", None)
+    overwrite = bool(getattr(args, "overwrite", False))
+
+    if export_template is not None and answer_file is not None:
+        raise CLIError(
+            "--export-template cannot be combined with --answer-file.",
+            ExitCode.INVALID_USAGE,
+        )
+
+    if export_template is not None:
+        raw_out = Path(export_template)
+        out_path = raw_out if (raw_out.is_absolute() or cwd is None) else (cwd / raw_out)
+        result = requirement_service.export_clarification_template(
+            project_path,
+            out_path,
+            spec_name=spec_name,
+            overwrite=overwrite,
+        )
+        if not result["exported"]:
+            if output.json_mode:
+                output.emit_json(
+                    {
+                        "status": "no_pending_ambiguities",
+                        "spec_name": spec_name,
+                        "ambiguity_count": 0,
+                        "exported": False,
+                    }
+                )
+            else:
+                output.heading("Clarification Template")
+                output.status_line(
+                    "info",
+                    f"No pending ambiguities in specification '{spec_name}'. No template file created.",
+                )
+            return int(ExitCode.OK)
+
+        if output.json_mode:
+            output.emit_json({"status": "exported", **result})
+        else:
+            output.heading("Clarification Template Exported")
+            output.status_line(
+                "ok",
+                f"Wrote {result['ambiguity_count']} pending clarification item(s) for '{spec_name}' to {result['output_path']}.",
+            )
+            output.status_line(
+                "info",
+                "Fill in 'answer' fields and set 'resolved': true, then submit with: "
+                f"featureguard requirements review {spec_name} --answer-file {result['output_path']}",
+            )
+        return int(ExitCode.OK)
+
     ambiguities = requirement_service.list_open_ambiguities(project_path, spec_name=spec_name)
     if not ambiguities:
         if output.json_mode:
@@ -382,24 +456,36 @@ def handle_requirements_review(
             output.status_line("ok", f"No open ambiguities in '{spec_name}'.")
         return int(ExitCode.OK)
 
-    answer_file = getattr(args, "answer_file", None)
     items: list[dict[str, Any]]
     if answer_file is not None:
         raw_path = Path(answer_file)
         if not raw_path.exists() or not raw_path.is_file():
-            raise CLIError(f"Clarification answer file not found: {answer_file}", ExitCode.INVALID_USAGE)
+            raise CLIError(
+                f"Clarification answer file not found: {answer_file}",
+                ExitCode.INVALID_USAGE,
+                hint="Check the path or generate a template with 'featureguard requirements review --export-template clarifications.json'.",
+            )
         try:
             loaded = json.loads(raw_path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise CLIError(f"Invalid clarification JSON file: {exc}", ExitCode.INVALID_USAGE) from exc
+            raise CLIError(
+                f"Invalid clarification JSON file: {exc}",
+                ExitCode.INVALID_USAGE,
+                hint="Check UTF-8 encoding and JSON syntax, or regenerate the template with '--export-template'.",
+            ) from exc
         if not isinstance(loaded, list):
-            raise CLIError("Clarification answer file must contain a JSON array.", ExitCode.INVALID_USAGE)
+            raise CLIError(
+                "Clarification answer file must contain a JSON array.",
+                ExitCode.INVALID_USAGE,
+                hint="Generate a valid array template with 'featureguard requirements review --export-template clarifications.json'.",
+            )
         items = loaded
     else:
         if output.json_mode:
             raise CLIError(
                 "--answer-file is required when running `requirements review` with --json.",
                 ExitCode.INVALID_USAGE,
+                hint="Export a template with '--export-template clarifications.json', fill in answers, and pass '--answer-file clarifications.json'.",
             )
         in_stream = stdin if stdin is not None else sys.stdin
         items = []
@@ -437,6 +523,26 @@ def handle_requirements_review(
         overwrite=overwrite,
     )
 
+    if updated.clarification_needed:
+        review_steps = [
+            GuidanceStep(
+                priority="attention",
+                message=(
+                    f"{len(updated.unresolved_requirement_ids)} requirement(s) still have "
+                    "unresolved clarifications."
+                ),
+                command=f"featureguard requirements show {updated.spec_name}",
+            )
+        ]
+    else:
+        review_steps = [
+            GuidanceStep(
+                priority="info",
+                message="Clarifications applied and no open ambiguities remain.",
+                command=f"featureguard model generate {updated.spec_name} --ai",
+            )
+        ]
+
     if output.json_mode:
         output.emit_json(
             {
@@ -445,6 +551,7 @@ def handle_requirements_review(
                 "clarification_needed": updated.clarification_needed,
                 "unresolved_requirement_ids": list(updated.unresolved_requirement_ids),
                 "clarifications_applied": len(updated.spec.clarifications_applied),
+                "next_steps": serialize_guidance(review_steps),
             }
         )
     else:
@@ -452,5 +559,6 @@ def handle_requirements_review(
         output.status_line("ok", f"Updated specification saved as '{updated.spec_name}'.")
         output.field("Clarifications Applied", len(updated.spec.clarifications_applied))
         output.field("Clarification Needed", updated.clarification_needed)
+        output.emit_guidance(review_steps)
 
     return int(ExitCode.OK)

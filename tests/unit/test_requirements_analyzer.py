@@ -7,7 +7,6 @@ from featureguard.llm.base import LLMRequest, LLMResponse, LLMTimeoutError
 from featureguard.requirements import (
     PROMPT_VERSION,
     SCHEMA_VERSION,
-    EvaluabilityKind,
     ProvenanceKind,
     RequirementAnalysisLimits,
     RequirementExtractionError,

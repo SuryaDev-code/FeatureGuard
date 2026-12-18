@@ -346,7 +346,7 @@ def resolve_and_validate_target(
         if not raw_ips:
             raise DNSResolutionError(
                 f"DNS resolution returned no addresses for {hostname!r}."
-            )
+            ) from None
 
         validated_ips: list[str] = []
         for raw_ip in raw_ips:

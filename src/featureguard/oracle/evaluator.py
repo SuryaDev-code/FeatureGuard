@@ -75,7 +75,7 @@ def _strict_equals(actual: Any, expected: Any) -> bool:
     if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)):
         if len(actual) != len(expected):
             return False
-        return all(_strict_equals(a, e) for a, e in zip(actual, expected))
+        return all(_strict_equals(a, e) for a, e in zip(actual, expected, strict=True))
     return actual == expected
 
 
@@ -587,7 +587,7 @@ def _evaluate_requirement(
 
     setup_results = tuple(_evaluate_assertion(a, seq_states) for a in binding.setup_assertions)
     blocked_sequences: dict[str, str] = {}
-    for res, asrt in zip(setup_results, binding.setup_assertions):
+    for res, asrt in zip(setup_results, binding.setup_assertions, strict=True):
         if res.verdict is not OracleVerdictKind.PASS and asrt.sequence_id not in blocked_sequences:
             blocked_sequences[asrt.sequence_id] = (
                 f"Blocked by setup assertion {asrt.assertion_id!r} ({res.verdict.value}): {res.reason}"

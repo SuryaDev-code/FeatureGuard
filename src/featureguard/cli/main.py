@@ -8,7 +8,11 @@ from typing import TextIO
 
 from featureguard.cli.commands import (
     handle_bindings_import,
+    handle_bindings_init,
     handle_bindings_show,
+    handle_config_init,
+    handle_config_show,
+    handle_config_validate,
     handle_doctor,
     handle_init,
     handle_model_approve,
@@ -45,21 +49,109 @@ from featureguard.services import (
 )
 
 
-def _map_service_error(exc: ServiceError) -> CLIError:
-    if isinstance(exc, (ServiceNotFoundError, ServiceSerializationError)):
-        return CLIError(str(exc), ExitCode.PROJECT_INVALID)
+def _derive_service_error_hint(exc: ServiceError, msg: str) -> str | None:
+    lower = msg.lower()
+    if isinstance(exc, ServiceNotFoundError):
+        if "not a featureguard project" in lower or "featureguard.json" in lower:
+            return "Run 'featureguard init <name>' to create a workspace, or pass --project-path <dir>."
+        if "candidate model" in lower:
+            return "Run 'featureguard model generate --ai' first, or check artifacts with 'featureguard project info'."
+        if "specification" in lower or "spec " in lower:
+            return "Run 'featureguard requirements analyze' first, or list specs with 'featureguard requirements list'."
+        if "bindings artifact" in lower:
+            return (
+                "Generate a template with 'featureguard bindings init --candidate <name> --out bindings.json' "
+                "or import one with 'featureguard bindings import --file <path>'."
+            )
+        if "approval record" in lower:
+            return "Review and approve the candidate with 'featureguard model approve <candidate> --reviewer <id>'."
+        if "run" in lower:
+            return "List available verification runs with 'featureguard runs list'."
+        return None
+
     if isinstance(exc, ServiceApprovalError):
-        return CLIError(str(exc), ExitCode.INVALID_USAGE)
+        if any(tok in lower for tok in ("candidate_version", "candidate_id", "stale", "fingerprint")):
+            return (
+                "Export a fresh assessment template for the current candidate version with "
+                "'featureguard model approve <candidate> --export-template assessments.json --overwrite'."
+            )
+        if any(tok in lower for tok in ("element", "decision", "confirm", "unresolved")):
+            return (
+                "Review every element assessment ('confirm', 'reject', or 'unresolved') "
+                "and submit with 'featureguard model approve <candidate> --reviewer <id>'."
+            )
+        return None
+
     if isinstance(exc, ServiceValidationError):
-        msg = str(exc)
-        if "already contains" in msg or "already exists" in msg:
-            return CLIError(msg, ExitCode.INVALID_USAGE)
-        if "project_name" in msg:
-            return CLIError(msg, ExitCode.INVALID_USAGE)
-        return CLIError(msg, ExitCode.PROJECT_INVALID)
+        if "already exists" in lower and "overwrite=false" in lower:
+            return "Pass --overwrite to replace the existing file, or choose a different output path or name."
+        if "already contains" in lower:
+            return "Choose a new directory with --path <dir>, or inspect the existing workspace with 'featureguard project info'."
+        if any(tok in lower for tok in ("config", "manifest", "schema_version")):
+            return "Run 'featureguard config validate' or 'featureguard project validate' to inspect invalid fields."
+        if any(tok in lower for tok in ("clarification", "ambiguities")):
+            return (
+                "Export open questions with 'featureguard requirements review --export-template clarifications.json' "
+                "and submit answers with '--answer-file'."
+            )
+        if "bindings" in lower or "actionbinding" in lower:
+            return (
+                "Check bindings JSON structure (use '{{var}}' placeholders, never plaintext secrets) "
+                "and re-run 'featureguard bindings import'."
+            )
+        return None
+
     if isinstance(exc, ServiceExecutionError):
-        return CLIError(str(exc), ExitCode.PROVIDER_OR_EXECUTION_ERROR)
-    return CLIError(str(exc), ExitCode.GENERAL_FAILURE)
+        if any(tok in lower for tok in ("ollama", "provider", "11434")):
+            return "Start local Ollama and run 'featureguard doctor --check-provider' to verify connectivity and model availability."
+        if "dns" in lower or "resolve" in lower:
+            return "Verify the target hostname is correct and resolvable from this machine."
+        if any(tok in lower for tok in ("private", "loopback", "unsafe", "scheme", "ssrf")):
+            return (
+                "Use a valid http:// or https:// target URL; for trusted local/private hosts, "
+                "pass --allow-private-network if appropriate."
+            )
+        if "timed out" in lower or "timeout" in lower:
+            return "Verify the candidate application is responsive and not stalled."
+        if any(tok in lower for tok in ("connection", "connect", "refused", "unreachable")):
+            return "Verify the candidate application is running and reachable at the configured --target URL."
+        return None
+
+    return None
+
+
+def _map_service_error(exc: ServiceError) -> CLIError:
+    msg = str(exc)
+    hint = _derive_service_error_hint(exc, msg)
+    if isinstance(exc, (ServiceNotFoundError, ServiceSerializationError)):
+        return CLIError(msg, ExitCode.PROJECT_INVALID, hint=hint)
+    if isinstance(exc, ServiceApprovalError):
+        return CLIError(msg, ExitCode.INVALID_USAGE, hint=hint)
+    if isinstance(exc, ServiceValidationError):
+        if "already contains" in msg or "already exists" in msg:
+            return CLIError(msg, ExitCode.INVALID_USAGE, hint=hint)
+        if "project_name" in msg:
+            return CLIError(msg, ExitCode.INVALID_USAGE, hint=hint)
+        return CLIError(msg, ExitCode.PROJECT_INVALID, hint=hint)
+    if isinstance(exc, ServiceExecutionError):
+        return CLIError(msg, ExitCode.PROVIDER_OR_EXECUTION_ERROR, hint=hint)
+    return CLIError(msg, ExitCode.GENERAL_FAILURE, hint=hint)
+
+
+def _emit_cli_error(
+    output: OutputWriter,
+    message: str,
+    exit_code: ExitCode,
+    hint: str | None = None,
+) -> int:
+    if output.json_mode:
+        payload: dict[str, object] = {"error": message, "exit_code": int(exit_code)}
+        if hint:
+            payload["hint"] = hint
+        output.emit_json(payload)
+    else:
+        output.error(message, hint=hint)
+    return int(exit_code)
 
 
 def main(
@@ -217,6 +309,10 @@ def main(
             return int(ExitCode.INVALID_USAGE)
         if args.command == "bindings":
             subcmd = getattr(args, "bindings_command", None)
+            if subcmd == "init":
+                return handle_bindings_init(
+                    args, model_service=mod_svc, output=output, cwd=cwd
+                )
             if subcmd == "import":
                 return handle_bindings_import(
                     args, model_service=mod_svc, output=output, cwd=cwd
@@ -225,42 +321,47 @@ def main(
                 return handle_bindings_show(
                     args, model_service=mod_svc, output=output, cwd=cwd
                 )
-            output.error("Missing bindings subcommand. Expected 'import' or 'show'.")
+            output.error("Missing bindings subcommand. Expected 'init', 'import', or 'show'.")
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "config":
+            subcmd = getattr(args, "config_command", None)
+            if subcmd == "show":
+                return handle_config_show(
+                    args, project_service=proj_svc, output=output, cwd=cwd
+                )
+            if subcmd == "init":
+                return handle_config_init(args, project_service=proj_svc, output=output)
+            if subcmd == "validate":
+                return handle_config_validate(
+                    args, project_service=proj_svc, output=output, cwd=cwd
+                )
+            output.error("Missing config subcommand. Expected 'show', 'init', or 'validate'.")
             return int(ExitCode.INVALID_USAGE)
 
         parser.print_help(file=stdout)
         return int(ExitCode.INVALID_USAGE)
     except CLIError as exc:
-        if output.json_mode:
-            output.emit_json({"error": exc.message, "exit_code": int(exc.exit_code)})
-        else:
-            output.error(exc.message)
-        return int(exc.exit_code)
+        return _emit_cli_error(output, exc.message, exc.exit_code, exc.hint)
     except ServiceError as exc:
         mapped = _map_service_error(exc)
-        if output.json_mode:
-            output.emit_json({"error": mapped.message, "exit_code": int(mapped.exit_code)})
-        else:
-            output.error(mapped.message)
-        return int(mapped.exit_code)
+        return _emit_cli_error(output, mapped.message, mapped.exit_code, mapped.hint)
     except PermissionError:
-        msg = "Filesystem permission denied while accessing the project workspace."
-        if output.json_mode:
-            output.emit_json({"error": msg, "exit_code": int(ExitCode.PROVIDER_OR_EXECUTION_ERROR)})
-        else:
-            output.error(msg)
-        return int(ExitCode.PROVIDER_OR_EXECUTION_ERROR)
+        return _emit_cli_error(
+            output,
+            "Filesystem permission denied while accessing the project workspace.",
+            ExitCode.PROVIDER_OR_EXECUTION_ERROR,
+            "Check directory and file permissions, or run 'featureguard doctor' to inspect the workspace.",
+        )
     except OSError as exc:
-        msg = f"Filesystem error: {type(exc).__name__}."
-        if output.json_mode:
-            output.emit_json({"error": msg, "exit_code": int(ExitCode.PROVIDER_OR_EXECUTION_ERROR)})
-        else:
-            output.error(msg)
-        return int(ExitCode.PROVIDER_OR_EXECUTION_ERROR)
+        return _emit_cli_error(
+            output,
+            f"Filesystem error: {type(exc).__name__}.",
+            ExitCode.PROVIDER_OR_EXECUTION_ERROR,
+            "Verify paths exist and are accessible, or run 'featureguard doctor' to inspect workspace health.",
+        )
     except Exception as exc:
-        msg = f"Unexpected error ({type(exc).__name__})."
-        if output.json_mode:
-            output.emit_json({"error": msg, "exit_code": int(ExitCode.GENERAL_FAILURE)})
-        else:
-            output.error(msg)
-        return int(ExitCode.GENERAL_FAILURE)
+        return _emit_cli_error(
+            output,
+            f"Unexpected error ({type(exc).__name__}).",
+            ExitCode.GENERAL_FAILURE,
+        )

@@ -1,7 +1,7 @@
 """Strict, versioned JSON serializers and deserializers for FeatureGuard domain models (M8.2)."""
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 import re
 from typing import Any
 
