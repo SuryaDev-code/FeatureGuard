@@ -10,6 +10,15 @@ from featureguard.cli.commands import (
     handle_bindings_import,
     handle_bindings_init,
     handle_bindings_show,
+    handle_candidate_create,
+    handle_candidate_export,
+    handle_candidate_import,
+    handle_candidate_link_spec,
+    handle_candidate_list,
+    handle_candidate_set_env,
+    handle_candidate_show,
+    handle_candidate_unset_env,
+    handle_candidate_validate,
     handle_code_evidence,
     handle_code_export,
     handle_code_inspect,
@@ -38,6 +47,7 @@ from featureguard.cli.output import OutputWriter
 from featureguard.cli.parser import build_parser
 from featureguard.llm.base import LLMProvider
 from featureguard.services import (
+    CandidateService,
     CodeIntelService,
     DoctorService,
     ModelReviewService,
@@ -169,6 +179,7 @@ def main(
     report_service: ReportService | None = None,
     doctor_service: DoctorService | None = None,
     code_intel_service: CodeIntelService | None = None,
+    candidate_service: CandidateService | None = None,
     provider_factory: Callable[[], LLMProvider | None] | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
@@ -202,7 +213,8 @@ def main(
     proj_svc = project_service or ProjectService()
     req_svc = requirement_service or RequirementReviewService()
     mod_svc = model_service or ModelReviewService(req_svc)
-    ver_svc = verification_service or VerificationService(req_svc, mod_svc)
+    cand_svc = candidate_service or CandidateService()
+    ver_svc = verification_service or VerificationService(req_svc, mod_svc, cand_svc)
     rep_svc = report_service or ReportService(ver_svc)
     doc_svc = doctor_service or DoctorService()
     code_svc = code_intel_service or CodeIntelService(req_svc)
@@ -364,6 +376,30 @@ def main(
                 )
             output.error(
                 "Missing code subcommand. Expected 'inspect', 'trace', 'evidence', or 'export'."
+            )
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "candidate":
+            subcmd = getattr(args, "candidate_command", None)
+            if subcmd == "create":
+                return handle_candidate_create(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "list":
+                return handle_candidate_list(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "show":
+                return handle_candidate_show(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "set-env":
+                return handle_candidate_set_env(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "unset-env":
+                return handle_candidate_unset_env(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "link-spec":
+                return handle_candidate_link_spec(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "validate":
+                return handle_candidate_validate(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "export":
+                return handle_candidate_export(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            if subcmd == "import":
+                return handle_candidate_import(args, candidate_service=cand_svc, output=output, cwd=cwd)
+            output.error(
+                "Missing candidate subcommand. Expected 'create', 'list', 'show', 'set-env', 'unset-env', 'link-spec', 'validate', 'export', or 'import'."
             )
             return int(ExitCode.INVALID_USAGE)
 

@@ -180,3 +180,30 @@ FeatureGuard reports evidence from the M4 Independent Verification Oracle rather
 ## Runnable Examples
 
 See [`examples/README.md`](examples/README.md) for self-contained Student Management REST API examples demonstrating static inspection, M2 HTTP execution, M4 Oracle verdicts, and automated integration tests.
+
+## Environment-Variable Secret References
+
+FeatureGuard's M2 runner supports execution-boundary environment references (`featureguard.runner.secrets`):
+
+- **Syntax (Direct vs. Logical):** `SecretReference` uses canonical `env:<VAR_NAME>` syntax (validated against `^[A-Za-z_][A-Za-z0-9_]*$`, max 128 characters). Bindings may use direct `{{env:VAR_NAME}}` placeholders or logical `{{logical_name}}` placeholders declared via `ActionBinding.env_refs` / execution `env_refs`. Plaintext values are never stored in `ActionBinding`, `TestSequence`, or configuration artifacts.
+- **Static Compilation vs. Runtime Resolution:** M6 `compile_scenarios` validates `env:` syntax, detects malformed/undeclared/ambiguous/conflicting declarations without reading `os.environ`, and records `required_env_refs`. Unused declared references are never resolved.
+- **Resolution Precedence:** `ActionBinding.env_refs` overrides execution-level `env_refs`, which overrides `CandidateConfig.env_refs`, which overrides `GlobalUserConfig.secret_env_refs`.
+- **Execution-Boundary Resolution & Isolation:** `Orchestrator` / `VerificationService` resolves only `bundle.required_env_refs` immediately before M2 HTTP execution via `SecretResolver` (single-key lookup; missing vs. empty values fail closed with `SECRET_RESOLUTION_FAILED` before any request is sent). Each run creates an isolated `ResolvedSecretMap` cleared in a `finally` block.
+- **Redaction Guarantees & Limitations:** `run_sequence(..., runtime_secrets=...)` pre-registers exact, URL-encoded, and JSON-escaped secret forms with M2's redaction sets before any HTTP request executes, masking matches in request summaries, response bodies, extracted variables, and error messages. Short secrets (`< 4` characters) are masked at path/query/header delimiters and JSON leaf values, and free-form exception diagnostics that still contain a short secret are suppressed rather than leaked.
+- **Memory Lifetime Limitation:** `ResolvedSecretMap` masks `repr`/`str`, blocks `pickle`/`copy`/serialization, and provides `clear()` to drop container references after execution; however, because Python `str` objects are immutable and allocator-managed, CPython cannot guarantee OS-level memory zeroization or in-memory encryption.
+
+## Candidate Configuration Management
+
+FeatureGuard supports multiple independently configured candidate profiles (`CandidateConfig`, stored in `candidates/<name>.json` inside the project root with deterministic SHA-256 `config_fingerprint` and zero plaintext secrets) without modifying candidate application source code. Configuration changes update `config_fingerprint` (recorded on `RunRecord`) without altering `ModelApprovalRecord` or bypassing `ActionBinding` approval:
+
+```powershell
+# Manage multiple Student Management candidates (from M9.5 examples)
+featureguard candidate create student_complete --target http://127.0.0.1:8001 --spec spec --env api_token=env:FG_COMPLETE_TOKEN
+featureguard candidate create student_imperfect --target http://127.0.0.1:8002 --spec spec --env api_token=env:FG_IMPERFECT_TOKEN
+featureguard candidate list
+featureguard candidate show student_complete
+featureguard candidate set-env student_complete --env mode=env:FG_MODE --non-secret
+featureguard candidate validate student_complete          # static validation only
+featureguard candidate validate student_complete --check-env  # checks env vars without printing values
+featureguard verify --candidate-config student_complete --setup-authorized
+```

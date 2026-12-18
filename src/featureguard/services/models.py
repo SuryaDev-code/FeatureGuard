@@ -78,6 +78,22 @@ class RunRecord:
     diagnostics: tuple[OrchestrationDiagnostic, ...] = ()
     recorded_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     schema_version: str = DOMAIN_SERIALIZATION_VERSION
+    candidate_config_name: str | None = None
+    candidate_config_fingerprint: str | None = None
+
+
+@dataclass(frozen=True)
+class CandidateValidationResult:
+    """Secret-safe validation summary for a CandidateConfig."""
+
+    candidate_name: str
+    is_valid: bool
+    config_fingerprint: str
+    spec_linked: bool
+    spec_exists: bool | None
+    env_checked: bool
+    env_statuses: tuple[tuple[str, str, str], ...] = ()
+    issues: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

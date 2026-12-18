@@ -9,11 +9,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 import math
+import re
 from types import MappingProxyType
 
 from featureguard.models import ExecutionTrace, TestSequence
 from featureguard.oracle.models import AssertionKind
 from featureguard.requirements.models import ProvenanceKind
+from featureguard.runner.secrets import SecretReference
 from featureguard.stateflow.config import StateFlowLimits
 
 
@@ -605,6 +607,8 @@ class ActionBinding:
     state_observe_step: SetupStepBinding | None = None
     origin: BindingOrigin = BindingOrigin.CODE_INTEL_SUGGESTED
     approval_status: BindingApprovalStatus = BindingApprovalStatus.PENDING_APPROVAL
+    env_refs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    non_secret_env_refs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_non_empty_str("transition_id", self.transition_id)
@@ -629,6 +633,27 @@ class ActionBinding:
             raise ValueError("origin must be a BindingOrigin.")
         if not isinstance(self.approval_status, BindingApprovalStatus):
             raise ValueError("approval_status must be a BindingApprovalStatus.")
+        frozen_env_refs = _freeze_str_mapping("env_refs", self.env_refs)
+        for env_key, env_ref in frozen_env_refs.items():
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", env_key):
+                raise ValueError(
+                    f"Invalid env_refs logical placeholder name {env_key!r}."
+                )
+            SecretReference.parse(env_ref)
+        object.__setattr__(self, "env_refs", frozen_env_refs)
+        if not isinstance(self.non_secret_env_refs, (tuple, list)):
+            raise ValueError("non_secret_env_refs must be a tuple or list of strings.")
+        norm_non_secret: list[str] = []
+        for item in self.non_secret_env_refs:
+            cleaned_item = _require_non_empty_str("non_secret_env_refs item", item)
+            if cleaned_item not in frozen_env_refs and not cleaned_item.startswith("env:"):
+                raise ValueError(
+                    f"non_secret_env_refs entry {cleaned_item!r} must be a key in env_refs or an 'env:' reference."
+                )
+            if cleaned_item.startswith("env:"):
+                SecretReference.parse(cleaned_item, is_secret=False)
+            norm_non_secret.append(cleaned_item)
+        object.__setattr__(self, "non_secret_env_refs", tuple(norm_non_secret))
 
 
 @dataclass(frozen=True)

@@ -50,6 +50,7 @@ class CLIHelpTests(unittest.TestCase):
                 "bindings",
                 "config",
                 "code",
+                "candidate",
             },
         )
 

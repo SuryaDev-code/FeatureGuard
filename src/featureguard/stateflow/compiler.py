@@ -31,6 +31,7 @@ from featureguard.requirements.models import (
     ExpectedBehaviourSpec,
     ProvenanceKind,
 )
+from featureguard.runner.secrets import MalformedSecretReferenceError, SecretReference
 from featureguard.runner.variables import VariableError, extract_variable
 from featureguard.stateflow.config import StateFlowLimits
 from featureguard.stateflow.models import (
@@ -55,7 +56,8 @@ from featureguard.stateflow.validator import (
 
 _AUTHORITATIVE_PROVENANCES = frozenset({ProvenanceKind.EXPLICIT, ProvenanceKind.CLARIFIED})
 _ALLOWED_RUNNER_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
-_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*((?:env:)?[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_RAW_MUSTACHE_RE = re.compile(r"\{\{(.*?)\}\}")
 _VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENCODED_CONTROL_OR_BACKSLASH_RE = re.compile(r"%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)", re.IGNORECASE)
 
@@ -115,6 +117,9 @@ class ExecutionArtifact:
     sequence: TestSequence | None = None
     step_links: tuple[StepTraceLink, ...] = ()
     diagnostics: tuple[CompilationDiagnostic, ...] = ()
+    required_env_refs: Mapping[str, SecretReference] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True)
@@ -152,6 +157,9 @@ class CompilationBundleResult:
     combined_oracle_mapping: OracleMapping | None = None
     diagnostics: tuple[CompilationDiagnostic, ...] = ()
     is_valid: bool = True
+    required_env_refs: Mapping[str, SecretReference] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sequences", MappingProxyType(dict(self.sequences)))
@@ -252,6 +260,213 @@ def _collect_placeholders(
         _scan_text(h_val)
     _scan_body(body)
     return found
+
+
+def _find_malformed_env_placeholders(
+    path: str,
+    headers: Mapping[str, str],
+    body: Any,
+) -> list[str]:
+    bad: list[str] = []
+
+    def _scan_text(text: str) -> None:
+        for match in _RAW_MUSTACHE_RE.finditer(text):
+            inner = match.group(1).strip()
+            if (inner.startswith("env:") or ":" in inner) and not _PLACEHOLDER_RE.fullmatch(
+                match.group(0)
+            ):
+                bad.append(inner)
+
+    def _scan_body(val: Any) -> None:
+        if isinstance(val, str):
+            _scan_text(val)
+        elif isinstance(val, dict):
+            for v in val.values():
+                _scan_body(v)
+        elif isinstance(val, list):
+            for item in val:
+                _scan_body(item)
+
+    _scan_text(path)
+    for h_val in headers.values():
+        _scan_text(h_val)
+    _scan_body(body)
+    return bad
+
+
+def _validate_env_refs_mapping(
+    env_refs: Mapping[str, str] | None,
+    non_secret_env_refs: Sequence[str] = (),
+) -> tuple[dict[str, SecretReference], set[str], list[CompilationDiagnostic]]:
+    parsed: dict[str, SecretReference] = {}
+    non_secret_set = set(non_secret_env_refs)
+    diags: list[CompilationDiagnostic] = []
+    if env_refs is None:
+        return parsed, non_secret_set, diags
+    if not isinstance(env_refs, Mapping):
+        diags.append(
+            CompilationDiagnostic(
+                "INVALID_ENV_REFERENCE",
+                ValidationIssueSeverity.ERROR,
+                "execution",
+                "env_refs",
+                "env_refs must be a mapping of placeholder names to 'env:VAR_NAME'.",
+            )
+        )
+        return parsed, non_secret_set, diags
+    for key, raw_ref in env_refs.items():
+        if not isinstance(key, str) or not _VAR_NAME_RE.match(key):
+            diags.append(
+                CompilationDiagnostic(
+                    "INVALID_ENV_REFERENCE",
+                    ValidationIssueSeverity.ERROR,
+                    "execution",
+                    str(key),
+                    f"Invalid env_refs placeholder key {key!r}.",
+                )
+            )
+            continue
+        try:
+            parsed[key] = SecretReference.parse(raw_ref, is_secret=(key not in non_secret_set))
+        except MalformedSecretReferenceError as exc:
+            diags.append(
+                CompilationDiagnostic(
+                    "INVALID_ENV_REFERENCE",
+                    ValidationIssueSeverity.ERROR,
+                    "execution",
+                    key,
+                    str(exc),
+                )
+            )
+    return parsed, non_secret_set, diags
+
+
+def _resolve_step_placeholders(
+    step_id: str,
+    scenario_id: str,
+    seq_id: str,
+    path: str,
+    headers: Mapping[str, str],
+    body: Any,
+    available_vars: set[str],
+    exec_env_refs: Mapping[str, SecretReference],
+    binding: ActionBinding | None,
+    non_secret_set: set[str],
+    required_env_refs: dict[str, SecretReference],
+    diags: list[CompilationDiagnostic],
+) -> ExecutionArtifact | None:
+    malformed = _find_malformed_env_placeholders(path, headers, body)
+    if malformed:
+        diags.append(
+            CompilationDiagnostic(
+                "INVALID_ENV_REFERENCE",
+                ValidationIssueSeverity.ERROR,
+                "execution",
+                step_id,
+                f"Step {step_id!r} contains malformed environment reference {malformed[0]!r}.",
+            )
+        )
+        return ExecutionArtifact(
+            scenario_id=scenario_id,
+            status=ExecutionCompilationStatus.INVALID_INPUT,
+            diagnostics=tuple(diags),
+        )
+
+    binding_env_refs: dict[str, SecretReference] = {}
+    binding_non_secret: set[str] = set()
+    if binding is not None:
+        binding_non_secret = set(binding.non_secret_env_refs)
+        for k, v in binding.env_refs.items():
+            exec_ref = exec_env_refs.get(k)
+            # Conservative classification: binding.non_secret_env_refs cannot downgrade an execution-level secret.
+            allow_non_secret = (
+                k in binding_non_secret or k in non_secret_set
+            ) and not (exec_ref is not None and exec_ref.is_secret)
+            binding_env_refs[k] = SecretReference.parse(
+                v, is_secret=not allow_non_secret
+            )
+
+    for ph in _collect_placeholders(path, headers, body):
+        if ph.startswith("env:"):
+            try:
+                is_sec = ph not in non_secret_set and ph not in binding_non_secret
+                ref = SecretReference.parse(ph, is_secret=is_sec)
+            except MalformedSecretReferenceError as exc:
+                diags.append(
+                    CompilationDiagnostic(
+                        "INVALID_ENV_REFERENCE",
+                        ValidationIssueSeverity.ERROR,
+                        "execution",
+                        step_id,
+                        str(exc),
+                    )
+                )
+                return ExecutionArtifact(
+                    scenario_id=scenario_id,
+                    status=ExecutionCompilationStatus.INVALID_INPUT,
+                    diagnostics=tuple(diags),
+                )
+            existing = required_env_refs.get(ph)
+            if existing is not None and existing.is_secret and not ref.is_secret:
+                ref = existing
+            required_env_refs[ph] = ref
+            continue
+
+        declared_ref = binding_env_refs.get(ph) or exec_env_refs.get(ph)
+        if ph in available_vars and declared_ref is not None:
+            diags.append(
+                CompilationDiagnostic(
+                    "AMBIGUOUS_PLACEHOLDER_DECLARATION",
+                    ValidationIssueSeverity.ERROR,
+                    "execution",
+                    step_id,
+                    f"Placeholder {{{{{ph}}}}} is both extracted at runtime and declared in env_refs.",
+                )
+            )
+            return ExecutionArtifact(
+                scenario_id=scenario_id,
+                status=ExecutionCompilationStatus.INVALID_INPUT,
+                diagnostics=tuple(diags),
+            )
+        if ph in available_vars:
+            continue
+        if declared_ref is not None:
+            existing = required_env_refs.get(ph)
+            if existing is not None and existing.raw_ref != declared_ref.raw_ref:
+                diags.append(
+                    CompilationDiagnostic(
+                        "CONFLICTING_ENV_REFERENCE",
+                        ValidationIssueSeverity.ERROR,
+                        "execution",
+                        step_id,
+                        f"Placeholder {{{{{ph}}}}} maps to conflicting env references ({existing.raw_ref!r} vs {declared_ref.raw_ref!r}).",
+                    )
+                )
+                return ExecutionArtifact(
+                    scenario_id=scenario_id,
+                    status=ExecutionCompilationStatus.INVALID_INPUT,
+                    diagnostics=tuple(diags),
+                )
+            if existing is not None and existing.is_secret and not declared_ref.is_secret:
+                declared_ref = existing
+            required_env_refs[ph] = declared_ref
+            continue
+
+        diags.append(
+            CompilationDiagnostic(
+                "UNRESOLVED_VARIABLE",
+                ValidationIssueSeverity.ERROR,
+                "execution",
+                step_id,
+                f"Step {step_id!r} references variable {{{{{ph}}}}} not extracted by any earlier step or declared in env_refs.",
+            )
+        )
+        return ExecutionArtifact(
+            scenario_id=scenario_id,
+            status=ExecutionCompilationStatus.BLOCKED_UNRESOLVED_VARIABLE,
+            diagnostics=tuple(diags),
+        )
+    return None
 
 
 def _validate_extract_vars(extract_vars: Mapping[str, str]) -> str | None:
@@ -384,8 +599,14 @@ def _compile_execution(
     binding_map: Mapping[str, ActionBinding],
     initial_setup: InitialStateSetup | None,
     setup_authorized: bool,
+    *,
+    exec_env_refs: Mapping[str, SecretReference] | None = None,
+    non_secret_set: set[str] | None = None,
 ) -> tuple[ExecutionArtifact, str]:
     diags: list[CompilationDiagnostic] = []
+    active_exec_env_refs = exec_env_refs or {}
+    active_non_secret = non_secret_set or set()
+    required_env_refs: dict[str, SecretReference] = {}
 
     if not scenario.authoritative:
         diags.append(
@@ -521,25 +742,22 @@ def _compile_execution(
 
         body_obj = _unfreeze_json(s_step.body)
         headers_dict = dict(s_step.headers)
-        for ph in _collect_placeholders(s_step.path, headers_dict, body_obj):
-            if ph not in available_vars:
-                diags.append(
-                    CompilationDiagnostic(
-                        "UNRESOLVED_VARIABLE",
-                        ValidationIssueSeverity.ERROR,
-                        "execution",
-                        step_id,
-                        f"Setup step references undefined variable {{{{{ph}}}}}.",
-                    )
-                )
-                return (
-                    ExecutionArtifact(
-                        scenario_id=scenario.scenario_id,
-                        status=ExecutionCompilationStatus.BLOCKED_UNRESOLVED_VARIABLE,
-                        diagnostics=tuple(diags),
-                    ),
-                    seq_id,
-                )
+        ph_err = _resolve_step_placeholders(
+            step_id,
+            scenario.scenario_id,
+            seq_id,
+            s_step.path,
+            headers_dict,
+            body_obj,
+            available_vars,
+            active_exec_env_refs,
+            None,
+            active_non_secret,
+            required_env_refs,
+            diags,
+        )
+        if ph_err is not None:
+            return ph_err, seq_id
 
         ext_err = _validate_extract_vars(s_step.extract_vars)
         if ext_err is not None:
@@ -660,25 +878,22 @@ def _compile_execution(
 
         body_obj = _unfreeze_json(binding.body_template)
         headers_dict = dict(binding.headers)
-        for ph in _collect_placeholders(full_path, headers_dict, body_obj):
-            if ph not in available_vars:
-                diags.append(
-                    CompilationDiagnostic(
-                        "UNRESOLVED_VARIABLE",
-                        ValidationIssueSeverity.ERROR,
-                        "execution",
-                        step_id,
-                        f"Step {step_id!r} references variable {{{{{ph}}}}} not extracted by any earlier step.",
-                    )
-                )
-                return (
-                    ExecutionArtifact(
-                        scenario_id=scenario.scenario_id,
-                        status=ExecutionCompilationStatus.BLOCKED_UNRESOLVED_VARIABLE,
-                        diagnostics=tuple(diags),
-                    ),
-                    seq_id,
-                )
+        ph_err = _resolve_step_placeholders(
+            step_id,
+            scenario.scenario_id,
+            seq_id,
+            full_path,
+            headers_dict,
+            body_obj,
+            available_vars,
+            active_exec_env_refs,
+            binding,
+            active_non_secret,
+            required_env_refs,
+            diags,
+        )
+        if ph_err is not None:
+            return ph_err, seq_id
 
         ext_err = _validate_extract_vars(binding.extract_vars)
         if ext_err is not None:
@@ -760,6 +975,7 @@ def _compile_execution(
             sequence=sequence,
             step_links=tuple(step_links),
             diagnostics=tuple(diags),
+            required_env_refs=MappingProxyType(required_env_refs),
         ),
         seq_id,
     )
@@ -1198,6 +1414,8 @@ def compile_scenario(
     initial_setup: InitialStateSetup | None = None,
     setup_authorized: bool = False,
     limits: StateFlowLimits | None = None,
+    env_refs: Mapping[str, str] | None = None,
+    non_secret_env_refs: Sequence[str] = (),
 ) -> ScenarioCompilationResult:
     """Compile a single ValidatedScenario into separate M2 execution and M4 Oracle artifacts."""
     if not isinstance(model, StateModel):
@@ -1234,6 +1452,10 @@ def compile_scenario(
     pre_diags.extend(bind_diags)
     pre_diags.extend(_validate_setup_inputs(model, initial_setup))
     pre_diags.extend(_validate_scenario_against_model_and_spec(scenario, model, spec))
+    exec_env_refs, non_secret_set, env_diags = _validate_env_refs_mapping(
+        env_refs, non_secret_env_refs
+    )
+    pre_diags.extend(env_diags)
 
     sc_id = scenario.scenario_id if isinstance(scenario, ValidatedScenario) else "unknown"
     if pre_diags:
@@ -1253,7 +1475,13 @@ def compile_scenario(
 
     tr_by_id = {t.transition_id: t for t in model.transitions}
     execution, _ = _compile_execution(
-        scenario, tr_by_id, binding_map, initial_setup, setup_authorized
+        scenario,
+        tr_by_id,
+        binding_map,
+        initial_setup,
+        setup_authorized,
+        exec_env_refs=exec_env_refs,
+        non_secret_set=non_secret_set,
     )
     oracle = _compile_oracle(scenario, tr_by_id, spec, execution, initial_setup)
     return ScenarioCompilationResult(scenario_id=sc_id, execution=execution, oracle=oracle)
@@ -1337,6 +1565,8 @@ def compile_scenarios(
     initial_setup: InitialStateSetup | None = None,
     setup_authorized: bool = False,
     limits: StateFlowLimits | None = None,
+    env_refs: Mapping[str, str] | None = None,
+    non_secret_env_refs: Sequence[str] = (),
 ) -> CompilationBundleResult:
     """Deterministically compile a sequence of ValidatedScenarios into a CompilationBundleResult."""
     if not isinstance(model, StateModel):
@@ -1379,10 +1609,43 @@ def compile_scenarios(
             initial_setup=initial_setup,
             setup_authorized=setup_authorized,
             limits=active_limits,
+            env_refs=env_refs,
+            non_secret_env_refs=non_secret_env_refs,
         )
         results.append(res)
         if res.execution.sequence is not None:
             sequences[res.execution.sequence.sequence_id] = res.execution.sequence
+
+    combined_required_env_refs: dict[str, SecretReference] = {}
+    for res in results:
+        for k, ref in res.execution.required_env_refs.items():
+            existing = combined_required_env_refs.get(k)
+            if existing is not None and existing.raw_ref != ref.raw_ref:
+                bundle_diags.append(
+                    CompilationDiagnostic(
+                        "CONFLICTING_ENV_REFERENCE",
+                        ValidationIssueSeverity.ERROR,
+                        "execution",
+                        k,
+                        f"Placeholder {{{{{k}}}}} maps to conflicting env references across scenarios ({existing.raw_ref!r} vs {ref.raw_ref!r}).",
+                    )
+                )
+            else:
+                if existing is not None and existing.is_secret and not ref.is_secret:
+                    ref = existing
+                combined_required_env_refs[k] = ref
+
+    secret_var_names = {
+        r.env_var_name for r in combined_required_env_refs.values() if r.is_secret
+    }
+    for k, ref in list(combined_required_env_refs.items()):
+        if not ref.is_secret and ref.env_var_name in secret_var_names:
+            combined_required_env_refs[k] = SecretReference(
+                raw_ref=ref.raw_ref,
+                env_var_name=ref.env_var_name,
+                scheme=ref.scheme,
+                is_secret=True,
+            )
 
     combined_mapping, merge_diags = _merge_oracle_mappings(
         spec, [r.oracle for r in results], sequences
@@ -1403,4 +1666,5 @@ def compile_scenarios(
         combined_oracle_mapping=combined_mapping,
         diagnostics=tuple(bundle_diags),
         is_valid=not has_error,
+        required_env_refs=MappingProxyType(combined_required_env_refs),
     )

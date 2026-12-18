@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
+import hashlib
+import json
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -22,6 +24,8 @@ from featureguard.config import LogLevel
 from featureguard.explainer.config import ExplainerLimits
 from featureguard.project.errors import ProjectConfigError, ProjectValidationError
 from featureguard.runner.config import RunnerLimits
+from featureguard.runner.secrets import MalformedSecretReferenceError, SecretReference
+from featureguard.safety import TargetURLValidationError, validate_target_url
 from featureguard.stateflow.config import StateFlowLimits
 
 
@@ -239,3 +243,150 @@ class ArtifactInfo:
     name: str
     relative_path: str
     size_bytes: int
+
+
+_CANDIDATE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def compute_candidate_fingerprint(
+    *,
+    candidate_name: str,
+    description: str,
+    target_base_url: str | None,
+    allow_loopback: bool,
+    allow_private_network: bool,
+    spec_name: str | None,
+    env_refs: Mapping[str, str],
+    non_secret_env_refs: tuple[str, ...],
+    schema_version: str,
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint over CandidateConfig (never includes secret values)."""
+    payload = {
+        "allow_loopback": allow_loopback,
+        "allow_private_network": allow_private_network,
+        "candidate_name": candidate_name,
+        "description": description,
+        "env_refs": {k: env_refs[k] for k in sorted(env_refs)},
+        "non_secret_env_refs": sorted(non_secret_env_refs),
+        "schema_version": schema_version,
+        "spec_name": spec_name,
+        "target_base_url": target_base_url,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True)
+class CandidateConfig:
+    """Immutable, secret-free configuration profile for an assessed candidate application."""
+
+    candidate_name: str
+    description: str = ""
+    target_base_url: str | None = None
+    allow_loopback: bool = True
+    allow_private_network: bool = False
+    spec_name: str | None = None
+    env_refs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    non_secret_env_refs: tuple[str, ...] = ()
+    schema_version: str = PROJECT_SCHEMA_VERSION
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    config_fingerprint: str = ""
+
+    def __post_init__(self) -> None:
+        name = _require_non_empty_str("candidate_name", self.candidate_name)
+        if (
+            "/" in name
+            or "\\" in name
+            or ".." in name
+            or name.endswith(".json")
+            or not _CANDIDATE_NAME_RE.match(name)
+        ):
+            raise ProjectValidationError(
+                f"Invalid candidate_name {name!r}: expected 1-128 alphanumeric/._- characters without '.json' or path separators."
+            )
+        object.__setattr__(self, "candidate_name", name)
+
+        if not isinstance(self.description, str):
+            raise ProjectValidationError("description must be a string.")
+        if not isinstance(self.allow_loopback, bool):
+            raise ProjectValidationError("allow_loopback must be a boolean.")
+        if not isinstance(self.allow_private_network, bool):
+            raise ProjectValidationError("allow_private_network must be a boolean.")
+
+        norm_url: str | None = None
+        if self.target_base_url is not None:
+            raw_url = _require_non_empty_str("target_base_url", self.target_base_url)
+            try:
+                norm_url = validate_target_url(
+                    raw_url,
+                    allow_private_network=self.allow_private_network,
+                    allow_loopback=self.allow_loopback,
+                )
+            except TargetURLValidationError as exc:
+                raise ProjectConfigError(f"Invalid candidate target_base_url: {exc}") from exc
+        object.__setattr__(self, "target_base_url", norm_url)
+
+        norm_spec: str | None = None
+        if self.spec_name is not None:
+            norm_spec = _require_non_empty_str("spec_name", self.spec_name)
+            if "/" in norm_spec or "\\" in norm_spec or ".." in norm_spec or not _CANDIDATE_NAME_RE.match(norm_spec):
+                raise ProjectValidationError(f"Invalid spec_name {norm_spec!r}.")
+        object.__setattr__(self, "spec_name", norm_spec)
+
+        if not isinstance(self.env_refs, Mapping):
+            raise ProjectConfigError("env_refs must be a mapping.")
+        frozen_refs: dict[str, str] = {}
+        for k, v in self.env_refs.items():
+            if not isinstance(k, str) or not _ENV_KEY_RE.match(k):
+                raise ProjectConfigError(f"Invalid env_refs placeholder key {k!r}.")
+            if not isinstance(v, str):
+                raise ProjectConfigError(f"env_refs[{k!r}] must be a string 'env:VAR_NAME'.")
+            try:
+                SecretReference.parse(v)
+            except MalformedSecretReferenceError as exc:
+                raise ProjectConfigError(str(exc)) from exc
+            frozen_refs[k] = v
+        object.__setattr__(self, "env_refs", MappingProxyType(frozen_refs))
+
+        if not isinstance(self.non_secret_env_refs, (tuple, list)):
+            raise ProjectConfigError("non_secret_env_refs must be a tuple or list of strings.")
+        non_sec_set: set[str] = set()
+        for item in self.non_secret_env_refs:
+            cleaned_item = _require_non_empty_str("non_secret_env_refs item", item)
+            if cleaned_item not in frozen_refs and not cleaned_item.startswith("env:"):
+                raise ProjectConfigError(
+                    f"non_secret_env_refs entry {cleaned_item!r} must be a key in env_refs or an 'env:' reference."
+                )
+            if cleaned_item.startswith("env:"):
+                SecretReference.parse(cleaned_item, is_secret=False)
+            non_sec_set.add(cleaned_item)
+        norm_non_sec = tuple(sorted(non_sec_set))
+        object.__setattr__(self, "non_secret_env_refs", norm_non_sec)
+
+        if self.schema_version != PROJECT_SCHEMA_VERSION:
+            raise ProjectConfigError(
+                f"Unsupported CandidateConfig schema_version {self.schema_version!r}."
+            )
+        if not isinstance(self.created_at, datetime) or not isinstance(self.updated_at, datetime):
+            raise ProjectValidationError("created_at and updated_at must be datetime instances.")
+
+        expected_fp = compute_candidate_fingerprint(
+            candidate_name=name,
+            description=self.description,
+            target_base_url=norm_url,
+            allow_loopback=self.allow_loopback,
+            allow_private_network=self.allow_private_network,
+            spec_name=norm_spec,
+            env_refs=frozen_refs,
+            non_secret_env_refs=norm_non_sec,
+            schema_version=self.schema_version,
+        )
+        if self.config_fingerprint:
+            if self.config_fingerprint != expected_fp:
+                raise ProjectValidationError(
+                    "CandidateConfig config_fingerprint does not match configuration contents."
+                )
+        else:
+            object.__setattr__(self, "config_fingerprint", expected_fp)

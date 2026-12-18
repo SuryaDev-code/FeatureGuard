@@ -60,6 +60,8 @@ from featureguard.orchestrator import (
     StageSummary,
     WorkflowStatus,
 )
+from featureguard.project.errors import ProjectError
+from featureguard.project.models import CandidateConfig
 from featureguard.requirements.models import (
     AmbiguityFlag,
     AtomicRequirement,
@@ -1006,6 +1008,8 @@ class _ActionBindingS(_Strict):
     state_observe_step: _SetupStepS | None = None
     origin: BindingOrigin = BindingOrigin.CODE_INTEL_SUGGESTED
     approval_status: BindingApprovalStatus = BindingApprovalStatus.PENDING_APPROVAL
+    env_refs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+    non_secret_env_refs: list[StrictStr] = Field(default_factory=list)
 
 
 class _BindingsEnvelopeS(_Strict):
@@ -1073,7 +1077,7 @@ def serialize_action_bindings(bindings: Mapping[str, ActionBinding]) -> dict[str
         if not isinstance(b, ActionBinding):
             raise ServiceSerializationError("bindings values must be ActionBinding instances.")
         _check_no_plaintext_binding_secrets(b.headers)
-        out[tid] = {
+        entry: dict[str, Any] = {
             "approval_status": b.approval_status.value,
             "body_template": _unfreeze(b.body_template),
             "extract_vars": dict(b.extract_vars),
@@ -1087,6 +1091,11 @@ def serialize_action_bindings(bindings: Mapping[str, ActionBinding]) -> dict[str
             ),
             "transition_id": b.transition_id,
         }
+        if b.env_refs:
+            entry["env_refs"] = dict(b.env_refs)
+        if b.non_secret_env_refs:
+            entry["non_secret_env_refs"] = list(b.non_secret_env_refs)
+        out[tid] = entry
     return {"bindings": out, "schema_version": DOMAIN_SERIALIZATION_VERSION}
 
 
@@ -1135,6 +1144,8 @@ def deserialize_action_bindings(raw: Mapping[str, Any]) -> dict[str, ActionBindi
                 ),
                 origin=b.origin,
                 approval_status=b.approval_status,
+                env_refs=b.env_refs,
+                non_secret_env_refs=tuple(b.non_secret_env_refs),
             )
             for k, b in p.bindings.items()
         }
@@ -1342,6 +1353,73 @@ class _RunRecordS(_Strict):
     explanation_result: _ExplanationResultS | None = None
     diagnostics: list[_OrchDiagS] = Field(default_factory=list)
     recorded_at: StrictStr
+    candidate_config_name: StrictStr | None = None
+    candidate_config_fingerprint: StrictStr | None = None
+
+
+class _CandidateConfigS(_Strict):
+    schema_version: StrictStr
+    candidate_name: StrictStr
+    description: StrictStr = ""
+    target_base_url: StrictStr | None = None
+    allow_loopback: StrictBool = True
+    allow_private_network: StrictBool = False
+    spec_name: StrictStr | None = None
+    env_refs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+    non_secret_env_refs: list[StrictStr] = Field(default_factory=list)
+    created_at: StrictStr
+    updated_at: StrictStr
+    config_fingerprint: StrictStr
+
+
+def serialize_candidate_config(cfg: CandidateConfig) -> dict[str, Any]:
+    """Serialize CandidateConfig without ever embedding resolved secret values."""
+    if not isinstance(cfg, CandidateConfig):
+        raise ServiceSerializationError("cfg must be a CandidateConfig instance.")
+    return {
+        "allow_loopback": cfg.allow_loopback,
+        "allow_private_network": cfg.allow_private_network,
+        "candidate_name": cfg.candidate_name,
+        "config_fingerprint": cfg.config_fingerprint,
+        "created_at": cfg.created_at.isoformat(),
+        "description": cfg.description,
+        "env_refs": {k: cfg.env_refs[k] for k in sorted(cfg.env_refs)},
+        "non_secret_env_refs": list(cfg.non_secret_env_refs),
+        "schema_version": cfg.schema_version,
+        "spec_name": cfg.spec_name,
+        "target_base_url": cfg.target_base_url,
+        "updated_at": cfg.updated_at.isoformat(),
+    }
+
+
+def deserialize_candidate_config(raw: Mapping[str, Any]) -> CandidateConfig:
+    """Strictly deserialize CandidateConfig and verify its configuration fingerprint."""
+    if not isinstance(raw, Mapping):
+        raise ServiceSerializationError("CandidateConfig payload must be a JSON object.")
+    try:
+        p = _CandidateConfigS.model_validate(raw)
+        if p.schema_version != DOMAIN_SERIALIZATION_VERSION:
+            raise ServiceSerializationError(
+                f"Unsupported CandidateConfig schema_version {p.schema_version!r}."
+            )
+        return CandidateConfig(
+            candidate_name=p.candidate_name,
+            description=p.description,
+            target_base_url=p.target_base_url,
+            allow_loopback=p.allow_loopback,
+            allow_private_network=p.allow_private_network,
+            spec_name=p.spec_name,
+            env_refs=p.env_refs,
+            non_secret_env_refs=tuple(p.non_secret_env_refs),
+            schema_version=p.schema_version,
+            created_at=datetime.fromisoformat(p.created_at),
+            updated_at=datetime.fromisoformat(p.updated_at),
+            config_fingerprint=p.config_fingerprint,
+        )
+    except (ValidationError, ProjectError, ValueError) as exc:
+        if isinstance(exc, ServiceSerializationError):
+            raise
+        raise ServiceSerializationError(f"Invalid CandidateConfig data: {exc}") from exc
 
 
 def _ser_ar(ar: AssertionResult) -> dict[str, Any]:
@@ -1612,7 +1690,7 @@ def serialize_run_record(rec: RunRecord) -> dict[str, Any]:
     """Serialize RunRecord to a strict versioned JSON-compatible dict."""
     if not isinstance(rec, RunRecord):
         raise ServiceSerializationError("rec must be a RunRecord.")
-    return {
+    out: dict[str, Any] = {
         "approval_fingerprint": rec.approval_fingerprint,
         "candidate_id": rec.candidate_id,
         "candidate_version": rec.candidate_version,
@@ -1670,6 +1748,11 @@ def serialize_run_record(rec: RunRecord) -> dict[str, Any]:
         ),
         "workflow_id": rec.workflow_id,
     }
+    if rec.candidate_config_name is not None:
+        out["candidate_config_name"] = rec.candidate_config_name
+    if rec.candidate_config_fingerprint is not None:
+        out["candidate_config_fingerprint"] = rec.candidate_config_fingerprint
+    return out
 
 
 def deserialize_run_record(raw: Mapping[str, Any]) -> RunRecord:
@@ -1739,6 +1822,8 @@ def deserialize_run_record(raw: Mapping[str, Any]) -> RunRecord:
             ),
             recorded_at=datetime.fromisoformat(p.recorded_at),
             schema_version=p.schema_version,
+            candidate_config_name=p.candidate_config_name,
+            candidate_config_fingerprint=p.candidate_config_fingerprint,
         )
     except (ValidationError, ValueError) as exc:
         if isinstance(exc, ServiceSerializationError):

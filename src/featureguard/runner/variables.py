@@ -17,7 +17,7 @@ import re
 from typing import Any
 
 
-_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*((?:env:)?[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _HEADER_PREFIX = "header:"
 
 

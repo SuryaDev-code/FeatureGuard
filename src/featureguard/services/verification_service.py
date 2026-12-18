@@ -20,6 +20,7 @@ from featureguard.project import (
     open_project,
     save_artifact,
 )
+from featureguard.services.candidate_service import CandidateService
 from featureguard.services.errors import (
     ServiceExecutionError,
     ServiceNotFoundError,
@@ -42,9 +43,11 @@ class VerificationService:
         self,
         requirement_service: RequirementReviewService | None = None,
         model_service: ModelReviewService | None = None,
+        candidate_service: CandidateService | None = None,
     ) -> None:
         self._req_service = requirement_service or RequirementReviewService()
         self._model_service = model_service or ModelReviewService(self._req_service)
+        self._candidate_service = candidate_service or CandidateService()
 
     def run_verification(
         self,
@@ -67,6 +70,10 @@ class VerificationService:
         explainer_provider: LLMProvider | None = None,
         run_name: str | None = None,
         overwrite: bool = False,
+        env_refs: Mapping[str, str] | None = None,
+        non_secret_env_refs: Sequence[str] = (),
+        secret_environ: Mapping[str, str] | None = None,
+        candidate_config_name: str | None = None,
     ) -> RunRecord:
         """Execute unified verification using Path C (approved enrichment candidate)."""
         try:
@@ -76,7 +83,18 @@ class VerificationService:
         except ProjectError as exc:
             raise ServiceValidationError(str(exc)) from exc
 
-        spec = self._req_service.load_spec(handle.root_path, spec_name)
+        cand_cfg = (
+            self._candidate_service.get_candidate(handle.root_path, candidate_config_name)
+            if candidate_config_name is not None
+            else None
+        )
+
+        effective_spec_name = (
+            cand_cfg.spec_name
+            if (cand_cfg is not None and cand_cfg.spec_name is not None and spec_name == "spec")
+            else spec_name
+        )
+        spec = self._req_service.load_spec(handle.root_path, effective_spec_name)
         candidate = self._model_service.load_candidate(handle.root_path, candidate_name)
         approval = self._model_service.load_approval(handle.root_path, approval_name)
 
@@ -93,15 +111,31 @@ class VerificationService:
                 resolved_setup = loaded_setup
 
         effective_base_url = (
-            target_base_url if target_base_url is not None else handle.config.target_base_url
+            target_base_url
+            if target_base_url is not None
+            else (
+                cand_cfg.target_base_url
+                if cand_cfg is not None and cand_cfg.target_base_url is not None
+                else handle.config.target_base_url
+            )
         )
         effective_private = (
             allow_private_network
             if allow_private_network is not None
-            else handle.config.allow_private_network
+            else (
+                cand_cfg.allow_private_network
+                if cand_cfg is not None
+                else handle.config.allow_private_network
+            )
         )
         effective_loopback = (
-            allow_loopback if allow_loopback is not None else handle.config.allow_loopback
+            allow_loopback
+            if allow_loopback is not None
+            else (
+                cand_cfg.allow_loopback
+                if cand_cfg is not None
+                else handle.config.allow_loopback
+            )
         )
         effective_clarified = (
             require_clarifications_resolved
@@ -114,6 +148,23 @@ class VerificationService:
             stateflow=handle.config.stateflow_limits,
             runner=handle.config.runner_limits,
         )
+
+        # Precedence: global secret_env_refs < candidate_config.env_refs < execution env_refs (< binding.env_refs in compiler).
+        merged_env_refs: dict[str, str] = dict(handle.resolved_config.secret_env_refs)
+        if cand_cfg is not None:
+            merged_env_refs.update(cand_cfg.env_refs)
+        if env_refs is not None:
+            merged_env_refs.update(env_refs)
+
+        # Conservative non-secret classification: candidate non_secret_env_refs cannot downgrade
+        # keys declared as secrets at global or execution level.
+        merged_non_secret: set[str] = set(non_secret_env_refs)
+        if cand_cfg is not None:
+            global_keys = set(handle.resolved_config.secret_env_refs.keys())
+            exec_secret_keys = set(env_refs.keys()) - merged_non_secret if env_refs else set()
+            for item in cand_cfg.non_secret_env_refs:
+                if item not in global_keys and item not in exec_secret_keys:
+                    merged_non_secret.add(item)
 
         try:
             request = OrchestrationRequest(
@@ -133,6 +184,9 @@ class VerificationService:
                 run_id=run_name,
                 enable_explanation=enable_explanation,
                 explainer_provider=explainer_provider,
+                env_refs=merged_env_refs,
+                non_secret_env_refs=tuple(sorted(merged_non_secret)),
+                secret_environ=secret_environ,
             )
             orch_result = run_verification_workflow(request)
         except ValueError as exc:
@@ -156,6 +210,10 @@ class VerificationService:
             explanation_requested=orch_result.explanation_requested,
             explanation_result=orch_result.explanation_result,
             diagnostics=orch_result.diagnostics,
+            candidate_config_name=cand_cfg.candidate_name if cand_cfg is not None else None,
+            candidate_config_fingerprint=(
+                cand_cfg.config_fingerprint if cand_cfg is not None else None
+            ),
         )
 
         target_run_name = run_name or record.workflow_id

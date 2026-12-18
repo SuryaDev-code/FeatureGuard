@@ -5,6 +5,17 @@ from featureguard.cli.commands.bindings import (
     handle_bindings_init,
     handle_bindings_show,
 )
+from featureguard.cli.commands.candidate import (
+    handle_candidate_create,
+    handle_candidate_export,
+    handle_candidate_import,
+    handle_candidate_link_spec,
+    handle_candidate_list,
+    handle_candidate_set_env,
+    handle_candidate_show,
+    handle_candidate_unset_env,
+    handle_candidate_validate,
+)
 from featureguard.cli.commands.code import (
     handle_code_evidence,
     handle_code_export,
@@ -42,6 +53,15 @@ __all__ = [
     "handle_bindings_import",
     "handle_bindings_init",
     "handle_bindings_show",
+    "handle_candidate_create",
+    "handle_candidate_export",
+    "handle_candidate_import",
+    "handle_candidate_link_spec",
+    "handle_candidate_list",
+    "handle_candidate_set_env",
+    "handle_candidate_show",
+    "handle_candidate_unset_env",
+    "handle_candidate_validate",
     "handle_code_evidence",
     "handle_code_export",
     "handle_code_inspect",

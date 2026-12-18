@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 import hashlib
 from pathlib import Path
+import re
 from types import MappingProxyType
 
 from featureguard.code_intel.config import ScannerLimits
@@ -35,6 +36,12 @@ from featureguard.requirements.validator import (
 )
 from featureguard.runner.config import RunnerLimits
 from featureguard.runner.executor import run_sequence
+from featureguard.runner.secrets import (
+    ResolvedSecretMap,
+    SecretReference,
+    SecretReferenceError,
+    SecretResolver,
+)
 from featureguard.safety import TargetURLValidationError, validate_target_url
 from featureguard.stateflow.compiler import (
     CompilationBundleResult,
@@ -166,6 +173,9 @@ class OrchestrationRequest:
     enrichment_max_response_bytes: int | None = None
     enable_explanation: bool = False
     explainer_provider: LLMProvider | None = None
+    env_refs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    non_secret_env_refs: tuple[str, ...] = ()
+    secret_environ: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.spec is None:
@@ -243,6 +253,26 @@ class OrchestrationRequest:
         ):
             raise ValueError("enrichment_max_response_bytes must be a positive integer.")
         if not isinstance(self.enable_explanation, bool):
+            raise ValueError("enable_explanation must be a boolean.")
+        if not isinstance(self.env_refs, Mapping):
+            raise ValueError("env_refs must be a Mapping of placeholder names to 'env:VAR_NAME'.")
+        frozen_env_refs: dict[str, str] = {}
+        for k, v in self.env_refs.items():
+            if not isinstance(k, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+                raise ValueError(f"Invalid env_refs placeholder key {k!r}.")
+            SecretReference.parse(v)
+            frozen_env_refs[k] = v
+        object.__setattr__(self, "env_refs", MappingProxyType(frozen_env_refs))
+        if not isinstance(self.non_secret_env_refs, (tuple, list)):
+            raise ValueError("non_secret_env_refs must be a tuple or list of strings.")
+        norm_non_secret: list[str] = []
+        for item in self.non_secret_env_refs:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("non_secret_env_refs entries must be non-empty strings.")
+            norm_non_secret.append(item)
+        object.__setattr__(self, "non_secret_env_refs", tuple(norm_non_secret))
+        if self.secret_environ is not None and not isinstance(self.secret_environ, Mapping):
+            raise ValueError("secret_environ must be a Mapping or None.")
             raise ValueError("enable_explanation must be a boolean.")
         if self.explainer_provider is not None and not isinstance(
             self.explainer_provider, LLMProvider
@@ -1376,6 +1406,8 @@ def run_verification_workflow(
         initial_setup=request.initial_setup,
         setup_authorized=request.setup_authorized,
         limits=limits.stateflow,
+        env_refs=request.env_refs,
+        non_secret_env_refs=request.non_secret_env_refs,
     )
     for c_diag in bundle.diagnostics:
         diags.append(
@@ -1465,7 +1497,44 @@ def run_verification_workflow(
             model_approval_verified=approval_verified_out,
         )
 
-    # 9. M2 Deterministic HTTP Execution
+    # 9. M2 Deterministic HTTP Execution (resolve required env references only at execution boundary)
+    runtime_secrets: ResolvedSecretMap | None = None
+    if bundle.required_env_refs:
+        try:
+            runtime_secrets = SecretResolver(environ=request.secret_environ).resolve(
+                bundle.required_env_refs
+            )
+        except SecretReferenceError as exc:
+            diags.append(
+                OrchestrationDiagnostic(
+                    "SECRET_RESOLUTION_FAILED",
+                    ValidationIssueSeverity.ERROR,
+                    "runner",
+                    message=str(exc),
+                )
+            )
+            stages.append(
+                StageSummary(
+                    "execution",
+                    StageStatus.FAILED,
+                    "Failed to resolve required environment references before HTTP execution.",
+                    ("SECRET_RESOLUTION_FAILED",),
+                )
+            )
+            return OrchestrationResult(
+                workflow_id=wf_id,
+                status=WorkflowStatus.FAILED,
+                spec_id=spec.spec_id,
+                spec_hashes=spec_hashes,
+                stage_summaries=tuple(stages),
+                code_intel_summary=code_summary,
+                stateflow_summary=sf_summary,
+                compilation_summary=comp_summary,
+                diagnostics=tuple(diags),
+                enrichment_result=enrichment_result_out,
+                model_approval_verified=approval_verified_out,
+            )
+
     traces: dict[str, ExecutionTrace] = {}
     aborted_ids: list[str] = []
     obs_counts: dict[str, int] = {}
@@ -1478,6 +1547,7 @@ def run_verification_workflow(
                 limits=limits.runner,
                 allow_private_network=request.allow_private_network,
                 allow_loopback=request.allow_loopback,
+                runtime_secrets=runtime_secrets,
             )
             traces[seq_id] = trace
             obs_counts[seq_id] = len(trace.observations)
@@ -1511,6 +1581,9 @@ def run_verification_workflow(
             compilation_summary=comp_summary,
             diagnostics=tuple(diags),
         )
+    finally:
+        if runtime_secrets is not None:
+            runtime_secrets.clear()
 
     exec_summary = ExecutionSummary(
         executed_sequence_ids=tuple(sorted(traces.keys())),

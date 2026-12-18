@@ -6,13 +6,14 @@ import re
 import ssl
 import time
 from typing import Any
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, unquote, urlsplit, urlunsplit
 
 import httpx
 
 from featureguard.models import ExecutionTrace, StepObservation, TestSequence
 from featureguard.runner.config import RunnerLimits
 from featureguard.runner.pinning import PinnedHTTPTransport
+from featureguard.runner.secrets import ResolvedSecretMap
 from featureguard.runner.variables import (
     VariableError,
     extract_variables,
@@ -119,19 +120,26 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def redact_body(body: Any, sensitive_values: set[str] | None = None) -> Any:
+def redact_body(
+    body: Any,
+    sensitive_values: set[str] | None = None,
+    short_sensitive_values: set[str] | None = None,
+) -> Any:
     """Return a copy of parsed response body with sensitive fields and known secrets masked."""
     if isinstance(body, dict):
         return {
             key: "<REDACTED>"
             if _is_sensitive_key(str(key))
-            else redact_body(value, sensitive_values)
+            else redact_body(value, sensitive_values, short_sensitive_values)
             for key, value in body.items()
         }
     if isinstance(body, list):
-        return [redact_body(item, sensitive_values) for item in body]
-    if isinstance(body, str) and sensitive_values:
-        return _mask_known_secrets(body, sensitive_values)
+        return [redact_body(item, sensitive_values, short_sensitive_values) for item in body]
+    if isinstance(body, str):
+        if short_sensitive_values and body in short_sensitive_values:
+            return "<REDACTED>"
+        if sensitive_values:
+            return _mask_known_secrets(body, sensitive_values)
     return body
 
 
@@ -156,10 +164,50 @@ def _mask_all_known_secrets(
     text: str,
     sensitive_values: set[str],
     short_sensitive_values: set[str] | None = None,
+    *,
+    suppress_unsafe_short: str | None = None,
 ) -> str:
     masked = _mask_known_secrets(text, sensitive_values) if sensitive_values else text
     if short_sensitive_values:
         masked = _mask_short_secrets_in_path(masked, short_sensitive_values)
+        if suppress_unsafe_short is not None and any(
+            s in masked for s in short_sensitive_values if s
+        ):
+            return suppress_unsafe_short
+    return masked
+
+
+def _register_sensitive_secret(
+    secret: str,
+    sensitive_values: set[str],
+    short_sensitive_values: set[str],
+) -> None:
+    """Register exact, URL-encoded, and JSON-escaped forms for pre-storage redaction."""
+    if not secret:
+        return
+    candidates = {
+        secret,
+        quote(secret, safe=""),
+        quote_plus(secret),
+        json.dumps(secret)[1:-1],
+    }
+    for candidate in candidates:
+        if not candidate:
+            continue
+        if len(candidate) >= 4:
+            sensitive_values.add(candidate)
+        else:
+            short_sensitive_values.add(candidate)
+
+
+def _mask_short_secrets_in_header_value(value: str, short_secrets: set[str]) -> str:
+    masked = value
+    for secret in sorted(short_secrets, key=len, reverse=True):
+        if secret:
+            pattern = re.compile(
+                rf"(?:^|(?<=[\s=:/])){re.escape(secret)}(?=$|[\s&/?#;,'\"()])"
+            )
+            masked = pattern.sub("<REDACTED>", masked)
     return masked
 
 
@@ -177,10 +225,13 @@ def _safe_request_summary(
     if not headers:
         return base
     redacted = redact_headers(headers)
-    header_desc = ", ".join(
-        f"{k}={_mask_known_secrets(v, sensitive_values) if sensitive_values else v}"
-        for k, v in redacted.items()
-    )
+    parts: list[str] = []
+    for k, v in redacted.items():
+        safe_v = _mask_known_secrets(v, sensitive_values) if sensitive_values else v
+        if short_sensitive_values and safe_v != "<REDACTED>":
+            safe_v = _mask_short_secrets_in_header_value(safe_v, short_sensitive_values)
+        parts.append(f"{k}={safe_v}")
+    header_desc = ", ".join(parts)
     return f"{base} [{header_desc}]"
 
 
@@ -335,11 +386,26 @@ def run_sequence(
     transport: httpx.BaseTransport | None = None,
     ssl_context: ssl.SSLContext | None = None,
     clock: Callable[[], float] | None = None,
+    runtime_secrets: ResolvedSecretMap | None = None,
 ) -> ExecutionTrace:
     """Execute a TestSequence deterministically against a validated target URL."""
     active_limits = limits or RunnerLimits()
     active_clock = clock or time.monotonic
     deadline = active_clock() + active_limits.total_timeout_s
+
+    # Runtime context holds unredacted extracted values and execution-boundary secrets
+    # for substitution; sensitive_values / short_sensitive_values ensure evidence stays masked.
+    variables: dict[str, Any] = {}
+    sensitive_values: set[str] = set()
+    short_sensitive_values: set[str] = set()
+
+    if runtime_secrets is not None:
+        if not isinstance(runtime_secrets, ResolvedSecretMap):
+            raise TypeError("runtime_secrets must be a ResolvedSecretMap or None.")
+        for key, secret_val, is_secret in runtime_secrets.iter_execution_items():
+            variables[key] = secret_val
+            if is_secret:
+                _register_sensitive_secret(secret_val, sensitive_values, short_sensitive_values)
 
     if len(sequence.steps) > active_limits.max_steps_per_sequence:
         return ExecutionTrace(
@@ -364,16 +430,18 @@ def run_sequence(
             sequence_id=sequence.sequence_id,
             observations=[],
             aborted=True,
-            abort_reason=str(exc),
+            abort_reason=_mask_all_known_secrets(
+                str(exc),
+                sensitive_values,
+                short_sensitive_values,
+                suppress_unsafe_short=(
+                    f"{type(exc).__name__} (diagnostic suppressed: may contain short runtime secret)."
+                ),
+            ),
         )
 
     active_transport = transport or PinnedHTTPTransport(target, ssl_context=ssl_context)
     observations: list[StepObservation] = []
-    # Runtime context holds unredacted extracted values for subsequent steps;
-    # sensitive_values / short_sensitive_values track known secrets so evidence stays masked.
-    variables: dict[str, Any] = {}
-    sensitive_values: set[str] = set()
-    short_sensitive_values: set[str] = set()
 
     with httpx.Client(
         transport=active_transport,
@@ -390,7 +458,11 @@ def run_sequence(
                     StepObservation(
                         step_id=step.step_id,
                         request_summary=_safe_request_summary(
-                            str(step.method).upper(), str(step.path), {}
+                            str(step.method).upper(),
+                            str(step.path),
+                            {},
+                            sensitive_values,
+                            short_sensitive_values,
                         ),
                         status_matched=None,
                         error=reason,
@@ -409,7 +481,13 @@ def run_sequence(
                 observations.append(
                     StepObservation(
                         step_id=step.step_id,
-                        request_summary=_safe_request_summary(method or "INVALID", str(step.path), {}),
+                        request_summary=_safe_request_summary(
+                            method or "INVALID",
+                            str(step.path),
+                            {},
+                            sensitive_values,
+                            short_sensitive_values,
+                        ),
                         status_matched=None,
                         error=reason,
                     )
@@ -427,11 +505,24 @@ def run_sequence(
                 resolved_body = substitute_body(step.body, variables)
                 full_url, display_path = _validate_and_join_path(target, resolved_path)
             except (VariableError, _InvalidStepPathError) as exc:
-                reason = str(exc)
+                reason = _mask_all_known_secrets(
+                    str(exc),
+                    sensitive_values,
+                    short_sensitive_values,
+                    suppress_unsafe_short=(
+                        f"{type(exc).__name__} (diagnostic suppressed: may contain short runtime secret)."
+                    ),
+                )
                 observations.append(
                     StepObservation(
                         step_id=step.step_id,
-                        request_summary=_safe_request_summary(method, str(step.path), step.headers),
+                        request_summary=_safe_request_summary(
+                            method,
+                            str(step.path),
+                            step.headers,
+                            sensitive_values,
+                            short_sensitive_values,
+                        ),
                         status_matched=None,
                         error=reason,
                     )
@@ -479,7 +570,12 @@ def run_sequence(
             ) as exc:
                 latency_ms = max(0.0, (active_clock() - step_start) * 1000.0)
                 reason = _mask_all_known_secrets(
-                    str(exc), sensitive_values, short_sensitive_values
+                    str(exc),
+                    sensitive_values,
+                    short_sensitive_values,
+                    suppress_unsafe_short=(
+                        f"{type(exc).__name__} (diagnostic suppressed: may contain short runtime secret)."
+                    ),
                 )
                 observations.append(
                     StepObservation(
@@ -516,14 +612,21 @@ def run_sequence(
                     )
                 except VariableError as exc:
                     reason = _mask_all_known_secrets(
-                    str(exc), sensitive_values, short_sensitive_values
-                )
+                        str(exc),
+                        sensitive_values,
+                        short_sensitive_values,
+                        suppress_unsafe_short=(
+                            f"{type(exc).__name__} (diagnostic suppressed: may contain short runtime secret)."
+                        ),
+                    )
                     observations.append(
                         StepObservation(
                             step_id=step.step_id,
                             request_summary=summary,
                             status_code=status_code,
-                            response_body=redact_body(parsed_body, sensitive_values),
+                            response_body=redact_body(
+                                parsed_body, sensitive_values, short_sensitive_values
+                            ),
                             latency_ms=latency_ms,
                             extracted_vars={},
                             error=reason,
@@ -547,9 +650,11 @@ def run_sequence(
                                 short_sensitive_values.add(val)
                         recorded_extracted[var_name] = "<REDACTED>"
                     else:
-                        recorded_extracted[var_name] = redact_body(val, sensitive_values)
+                        recorded_extracted[var_name] = redact_body(
+                            val, sensitive_values, short_sensitive_values
+                        )
 
-            safe_body = redact_body(parsed_body, sensitive_values)
+            safe_body = redact_body(parsed_body, sensitive_values, short_sensitive_values)
             observations.append(
                 StepObservation(
                     step_id=step.step_id,

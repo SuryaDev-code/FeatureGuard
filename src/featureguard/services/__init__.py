@@ -1,5 +1,6 @@
 """Framework-agnostic Application Service Layer for FeatureGuard (M8.2)."""
 
+from featureguard.services.candidate_service import CandidateService
 from featureguard.services.code_intel_service import CodeIntelService
 from featureguard.services.doctor_service import DoctorService
 from featureguard.services.errors import (
@@ -14,6 +15,7 @@ from featureguard.services.model_service import ModelReviewService
 from featureguard.services.models import (
     ApprovalServiceResult,
     CandidateModelServiceResult,
+    CandidateValidationResult,
     CodeIntelServiceResult,
     ConfigShowResult,
     ConfigValidationIssue,
@@ -30,6 +32,7 @@ from featureguard.services.requirement_service import RequirementReviewService
 from featureguard.services.serialization import (
     deserialize_action_bindings,
     deserialize_approval_record,
+    deserialize_candidate_config,
     deserialize_code_analysis,
     deserialize_enrichment_result,
     deserialize_explanation_result,
@@ -39,6 +42,7 @@ from featureguard.services.serialization import (
     deserialize_verification_report,
     serialize_action_bindings,
     serialize_approval_record,
+    serialize_candidate_config,
     serialize_code_analysis,
     serialize_enrichment_result,
     serialize_explanation_result,
@@ -57,6 +61,8 @@ from featureguard.services.verification_service import VerificationService
 __all__ = [
     "ApprovalServiceResult",
     "CandidateModelServiceResult",
+    "CandidateService",
+    "CandidateValidationResult",
     "CodeIntelService",
     "CodeIntelServiceResult",
     "ConfigShowResult",
@@ -84,6 +90,7 @@ __all__ = [
     "explain_verification_report",
     "deserialize_action_bindings",
     "deserialize_approval_record",
+    "deserialize_candidate_config",
     "deserialize_code_analysis",
     "deserialize_enrichment_result",
     "deserialize_explanation_result",
@@ -93,6 +100,7 @@ __all__ = [
     "deserialize_verification_report",
     "serialize_action_bindings",
     "serialize_approval_record",
+    "serialize_candidate_config",
     "serialize_code_analysis",
     "serialize_enrichment_result",
     "serialize_explanation_result",

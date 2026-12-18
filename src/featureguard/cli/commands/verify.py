@@ -53,8 +53,9 @@ def handle_verify(
         )
 
     handle = project_service.open_project(project_path)
+    candidate_config_name: str | None = getattr(args, "candidate_config_name", None)
     effective_url = None if no_target else (target_url or handle.config.target_base_url)
-    if not no_target and not effective_url:
+    if not no_target and not effective_url and candidate_config_name is None:
         raise CLIError(
             "No target application URL configured.",
             ExitCode.INVALID_USAGE,
@@ -88,12 +89,13 @@ def handle_verify(
         approval_name=approval_name,
         bindings_name=bindings_name,
         setup_authorized=setup_authorized,
-        target_base_url=effective_url,
+        target_base_url=None if no_target else target_url,
         allow_private_network=allow_private,
         enable_explanation=enable_explanation,
         explainer_provider=explainer_provider,
         run_name=run_name,
         overwrite=overwrite,
+        candidate_config_name=candidate_config_name,
     )
 
     safe_url = _sanitize_target_url(effective_url)

@@ -448,6 +448,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Approved candidate artifact name (default: candidate_model).",
     )
     verify_parser.add_argument(
+        "--candidate-config",
+        dest="candidate_config_name",
+        default=None,
+        help="CandidateConfig profile name providing target URL, policy, spec, and env refs.",
+    )
+    verify_parser.add_argument(
         "--approval",
         dest="approval_name",
         default="approval",
@@ -766,5 +772,90 @@ def build_parser() -> argparse.ArgumentParser:
     code_export.add_argument("--out", dest="output_path", required=True, help="Destination file path for the exported report.")
     code_export.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
     code_export.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    # featureguard candidate
+    cand_parser = subparsers.add_parser(
+        "candidate",
+        formatter_class=_RAW_HELP,
+        help="Manage secret-free candidate configuration profiles.",
+        description=(
+            "Create, inspect, validate, export, and import CandidateConfig profiles\n"
+            "(stored in candidates/<name>.json without plaintext credentials)."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard candidate create app_a --target http://127.0.0.1:8001 --env tok=env:APP_A_TOKEN\n"
+            "  featureguard candidate validate app_a --check-env"
+        ),
+    )
+    cand_sub = cand_parser.add_subparsers(dest="candidate_command", metavar="CANDIDATE_COMMAND")
+
+    cand_create = cand_sub.add_parser("create", help="Create a new candidate configuration.")
+    cand_create.add_argument("name", help="Candidate configuration name.")
+    cand_create.add_argument("--spec", dest="spec_name", default=None, help="Linked specification name.")
+    cand_create.add_argument("--target", dest="target_url", default=None, help="Target base URL.")
+    cand_create.add_argument("--description", dest="description", default="", help="Candidate description.")
+    cand_create.add_argument(
+        "--allow-loopback",
+        dest="allow_loopback",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Allow loopback target URLs (default: true).",
+    )
+    cand_create.add_argument(
+        "--allow-private-network",
+        dest="allow_private_network",
+        action="store_true",
+        help="Allow private/RFC1918 target hosts.",
+    )
+    cand_create.add_argument(
+        "--env",
+        dest="env_items",
+        action="append",
+        default=[],
+        help="Environment reference mapping KEY=env:VAR_NAME (repeatable).",
+    )
+    cand_create.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    cand_create.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    cand_list = cand_sub.add_parser("list", help="List candidate configurations.")
+    cand_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_show = cand_sub.add_parser("show", help="Show a candidate configuration.")
+    cand_show.add_argument("name", help="Candidate configuration name.")
+    cand_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_set_env = cand_sub.add_parser("set-env", help="Set an environment reference on a candidate.")
+    cand_set_env.add_argument("name", help="Candidate configuration name.")
+    cand_set_env.add_argument("--env", dest="env_assignment", required=True, help="KEY=env:VAR_NAME.")
+    cand_set_env.add_argument("--non-secret", dest="non_secret", action="store_true", help="Mark as non-secret.")
+    cand_set_env.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_unset_env = cand_sub.add_parser("unset-env", help="Remove an environment reference from a candidate.")
+    cand_unset_env.add_argument("name", help="Candidate configuration name.")
+    cand_unset_env.add_argument("--key", dest="key", required=True, help="Logical placeholder key to remove.")
+    cand_unset_env.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_link = cand_sub.add_parser("link-spec", help="Link a specification to a candidate.")
+    cand_link.add_argument("name", help="Candidate configuration name.")
+    cand_link.add_argument("--spec", dest="spec_name", required=True, help="Specification artifact name.")
+    cand_link.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_validate = cand_sub.add_parser("validate", help="Validate candidate configuration.")
+    cand_validate.add_argument("name", help="Candidate configuration name.")
+    cand_validate.add_argument("--check-env", dest="check_env", action="store_true", help="Check declared env vars.")
+    cand_validate.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    cand_export = cand_sub.add_parser("export", help="Export candidate configuration JSON.")
+    cand_export.add_argument("name", help="Candidate configuration name.")
+    cand_export.add_argument("--out", dest="output_path", required=True, help="Destination file path.")
+    cand_export.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    cand_export.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    cand_import = cand_sub.add_parser("import", help="Import candidate configuration JSON.")
+    cand_import.add_argument("--file", dest="file_path", required=True, help="Source candidate JSON file.")
+    cand_import.add_argument("--name", dest="name", default=None, help="Optional override candidate name.")
+    cand_import.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    cand_import.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
     return parser
