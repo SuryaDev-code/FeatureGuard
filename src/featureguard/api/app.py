@@ -2,10 +2,12 @@
 
 from fastapi import FastAPI
 
+from featureguard import __version__
+
 
 app = FastAPI(
     title="FeatureGuard",
-    version="0.1.0",
+    version=__version__,
     description=(
         "FeatureGuard API for requirement traceability, adversarial testing, "
         "and stateful functional verification."

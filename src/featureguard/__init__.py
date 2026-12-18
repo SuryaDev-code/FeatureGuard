@@ -38,7 +38,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("featureguard")
     except PackageNotFoundError:
-        return "0.1.0"
+        return "0.2.0rc1"
 
 
 __version__: str = _resolve_version()

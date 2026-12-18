@@ -16,7 +16,7 @@ class TestAPIAppInitialization(unittest.TestCase):
 
     def test_app_metadata_matches_project(self) -> None:
         self.assertEqual(app.title, "FeatureGuard")
-        self.assertEqual(app.version, "0.1.0")
+        self.assertEqual(app.version, "0.2.0rc1")
         self.assertIn("FeatureGuard", app.description)
 
 

@@ -1,6 +1,6 @@
 # FeatureGuard
 
-**FeatureGuard: An Independent AI-Powered Framework for Requirement Traceability, Adversarial Testing and Stateful Functional Verification of AI-Generated Software.**
+**FeatureGuard (`0.2.0rc1`): An Independent AI-Powered Framework for Requirement Traceability, Adversarial Testing and Stateful Functional Verification of AI-Generated Software.**
 
 ## Overview
 

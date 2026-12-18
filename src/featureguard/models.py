@@ -30,6 +30,8 @@ class VerificationRun:
 class TestStep:
     """A single deterministic HTTP step within a test sequence."""
 
+    __test__ = False
+
     step_id: str
     method: str
     path: str
@@ -42,6 +44,8 @@ class TestStep:
 @dataclass
 class TestSequence:
     """An ordered sequence of deterministic HTTP test steps."""
+
+    __test__ = False
 
     sequence_id: str
     name: str
