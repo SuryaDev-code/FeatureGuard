@@ -189,20 +189,26 @@ def read_strict_json_file(
     return parse_strict_json_bytes(raw_bytes, max_bytes=max_bytes)
 
 
-def write_atomic_json_value(
+def write_atomic_text_file(
     file_path: Path,
-    payload: Mapping[str, Any] | Sequence[Any],
+    content: str,
     *,
     overwrite: bool = False,
+    suffix: str = ".txt",
 ) -> None:
-    """Deterministically serialize a JSON object/array as UTF-8 and write atomically via os.replace."""
-    if isinstance(payload, Mapping):
-        serializable: dict[str, Any] | list[Any] = dict(payload)
-    elif isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
-        serializable = list(payload)
-    else:
-        raise ProjectStorageError("JSON payload must be a mapping or sequence.")
+    """Write UTF-8 text atomically via os.replace with symlink and overwrite checks."""
+    if not isinstance(content, str):
+        raise ProjectStorageError("Text content must be a string.")
+    _write_atomic_bytes(file_path, content.encode("utf-8"), overwrite=overwrite, suffix=suffix)
 
+
+def _write_atomic_bytes(
+    file_path: Path,
+    encoded: bytes,
+    *,
+    overwrite: bool = False,
+    suffix: str = ".tmp",
+) -> None:
     if file_path.exists() or os.path.lexists(file_path):
         try:
             st = os.lstat(file_path)
@@ -218,8 +224,49 @@ def write_atomic_json_value(
             pass
         if not overwrite:
             raise ProjectStorageError(
-                f"Artifact {file_path.name!r} already exists and overwrite=False."
+                f"Output file {file_path.name!r} already exists and overwrite=False."
             )
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=file_path.parent,
+            prefix=".fg_tmp_",
+            suffix=suffix,
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(encoded)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, file_path)
+        tmp_path = None
+    except OSError as exc:
+        raise ProjectStorageError(
+            f"Atomic write failed for {file_path.name!r}: {type(exc).__name__}."
+        ) from exc
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def write_atomic_json_value(
+    file_path: Path,
+    payload: Mapping[str, Any] | Sequence[Any],
+    *,
+    overwrite: bool = False,
+) -> None:
+    """Deterministically serialize a JSON object/array as UTF-8 and write atomically via os.replace."""
+    if isinstance(payload, Mapping):
+        serializable: dict[str, Any] | list[Any] = dict(payload)
+    elif isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
+        serializable = list(payload)
+    else:
+        raise ProjectStorageError("JSON payload must be a mapping or sequence.")
 
     try:
         encoded = json.dumps(
@@ -232,31 +279,7 @@ def write_atomic_json_value(
     except (TypeError, ValueError) as exc:
         raise ProjectStorageError(f"Failed to serialize JSON payload: {exc}") from exc
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=file_path.parent,
-            prefix=".fg_tmp_",
-            suffix=".json",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            tmp.write(encoded)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(tmp_path, file_path)
-        tmp_path = None
-    except OSError as exc:
-        raise ProjectStorageError(
-            f"Atomic JSON write failed for {file_path.name!r}: {type(exc).__name__}."
-        ) from exc
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+    _write_atomic_bytes(file_path, encoded, overwrite=overwrite, suffix=".json")
 
 
 def write_atomic_json_file(

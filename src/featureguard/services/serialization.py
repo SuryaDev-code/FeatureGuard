@@ -16,6 +16,26 @@ from pydantic import (
     ValidationError,
 )
 
+from featureguard.code_intel.models import (
+    CodeEvidence,
+    CodeLocation,
+    DependencyEdge,
+    DependencyKind as CodeDependencyKind,
+    EvidenceOrigin,
+    FieldRequiredness,
+    FileRecord,
+    FrameworkKind,
+    MatchStrength,
+    RouteEvidence,
+    ScanIssue,
+    ScanIssueSeverity,
+    SchemaEvidence,
+    SchemaField,
+    SymbolEvidence,
+    SymbolKind,
+    TraceabilityLink,
+)
+from featureguard.code_intel.pipeline import CodeAnalysisResult
 from featureguard.explainer.models import (
     ExplanationMetadata,
     ExplanationResult,
@@ -53,7 +73,11 @@ from featureguard.requirements.models import (
     SourceSpan,
 )
 from featureguard.services.errors import ServiceSerializationError
-from featureguard.services.models import DOMAIN_SERIALIZATION_VERSION, RunRecord
+from featureguard.services.models import (
+    CodeIntelServiceResult,
+    DOMAIN_SERIALIZATION_VERSION,
+    RunRecord,
+)
 from featureguard.stateflow.enrichment import (
     CandidateLifecycleState,
     ElementSupportAssessment,
@@ -1720,3 +1744,386 @@ def deserialize_run_record(raw: Mapping[str, Any]) -> RunRecord:
         if isinstance(exc, ServiceSerializationError):
             raise
         raise ServiceSerializationError(f"Invalid RunRecord data: {exc}") from exc
+
+
+class _CodeLocationS(_Strict):
+    relative_path: StrictStr
+    file_sha256: StrictStr
+    line_start: StrictInt
+    line_end: StrictInt
+    char_col_start: StrictInt
+    char_col_end: StrictInt
+    utf8_col_start: StrictInt
+    utf8_col_end: StrictInt
+    excerpt: StrictStr
+
+
+class _FileRecordS(_Strict):
+    relative_path: StrictStr
+    file_sha256: StrictStr
+    size_bytes: StrictInt
+    line_count: StrictInt
+
+
+class _SymbolEvidenceS(_Strict):
+    symbol_id: StrictStr
+    module_name: StrictStr
+    name: StrictStr
+    qualified_name: StrictStr
+    kind: SymbolKind
+    signature: StrictStr
+    location: _CodeLocationS
+    decorators: list[StrictStr] = Field(default_factory=list)
+    origin: EvidenceOrigin = EvidenceOrigin.OBSERVED_FACT
+
+
+class _SchemaFieldS(_Strict):
+    name: StrictStr
+    type_annotation: StrictStr
+    requiredness: FieldRequiredness
+    default_present: StrictBool = False
+    has_default_factory: StrictBool = False
+
+
+class _SchemaEvidenceS(_Strict):
+    schema_id: StrictStr
+    name: StrictStr
+    base_classes: list[StrictStr] = Field(default_factory=list)
+    fields: list[_SchemaFieldS] = Field(default_factory=list)
+    location: _CodeLocationS
+    origin: EvidenceOrigin = EvidenceOrigin.OBSERVED_FACT
+
+
+class _RouteEvidenceS(_Strict):
+    route_id: StrictStr
+    framework: FrameworkKind
+    http_method: StrictStr
+    path: StrictStr
+    handler_qualified_name: StrictStr
+    location: _CodeLocationS
+    request_schema_names: list[StrictStr] = Field(default_factory=list)
+    response_schema_name: StrictStr | None = None
+    status_code_hint: StrictInt | None = None
+    origin: EvidenceOrigin = EvidenceOrigin.OBSERVED_FACT
+
+
+class _DependencyEdgeS(_Strict):
+    source_module: StrictStr
+    target_module: StrictStr
+    imported_names: list[StrictStr] = Field(default_factory=list)
+    is_internal: StrictBool
+    location: _CodeLocationS
+    kind: CodeDependencyKind = CodeDependencyKind.IMPORT
+    origin: EvidenceOrigin = EvidenceOrigin.OBSERVED_FACT
+
+
+class _ScanIssueS(_Strict):
+    relative_path: StrictStr
+    code: StrictStr
+    severity: ScanIssueSeverity
+    message: StrictStr
+
+
+class _CodeEvidenceS(_Strict):
+    root_label: StrictStr
+    files: list[_FileRecordS] = Field(default_factory=list)
+    symbols: list[_SymbolEvidenceS] = Field(default_factory=list)
+    schemas: list[_SchemaEvidenceS] = Field(default_factory=list)
+    routes: list[_RouteEvidenceS] = Field(default_factory=list)
+    dependencies: list[_DependencyEdgeS] = Field(default_factory=list)
+    issues: list[_ScanIssueS] = Field(default_factory=list)
+    truncated: StrictBool = False
+    snapshot_consistent: StrictBool = True
+
+
+class _TraceabilityLinkS(_Strict):
+    requirement_id: StrictStr
+    target_kind: StrictStr
+    target_id: StrictStr
+    match_strength: MatchStrength
+    match_reasons: list[StrictStr]
+    origin: EvidenceOrigin = EvidenceOrigin.INFERRED_RELATIONSHIP
+
+
+class _CodeAnalysisEnvelopeS(_Strict):
+    schema_version: StrictStr = DOMAIN_SERIALIZATION_VERSION
+    advisory: StrictBool = True
+    analysis_id: StrictStr
+    source_root_label: StrictStr
+    analyzed_at: StrictStr
+    spec_name: StrictStr | None = None
+    spec_id: StrictStr | None = None
+    unmapped_requirement_ids: list[StrictStr] = Field(default_factory=list)
+    saved_artifact_name: StrictStr | None = None
+    evidence: _CodeEvidenceS
+    traceability_links: list[_TraceabilityLinkS] = Field(default_factory=list)
+
+
+def _ser_loc(loc: CodeLocation) -> dict[str, Any]:
+    return {
+        "char_col_end": loc.char_col_end,
+        "char_col_start": loc.char_col_start,
+        "excerpt": loc.excerpt,
+        "file_sha256": loc.file_sha256,
+        "line_end": loc.line_end,
+        "line_start": loc.line_start,
+        "relative_path": loc.relative_path,
+        "utf8_col_end": loc.utf8_col_end,
+        "utf8_col_start": loc.utf8_col_start,
+    }
+
+
+def _de_loc(loc: _CodeLocationS) -> CodeLocation:
+    return CodeLocation(
+        relative_path=loc.relative_path,
+        file_sha256=loc.file_sha256,
+        line_start=loc.line_start,
+        line_end=loc.line_end,
+        char_col_start=loc.char_col_start,
+        char_col_end=loc.char_col_end,
+        utf8_col_start=loc.utf8_col_start,
+        utf8_col_end=loc.utf8_col_end,
+        excerpt=loc.excerpt,
+    )
+
+
+def serialize_code_analysis(service_result: CodeIntelServiceResult) -> dict[str, Any]:
+    """Serialize a CodeIntelServiceResult into a versioned advisory JSON payload."""
+    if not isinstance(service_result, CodeIntelServiceResult):
+        raise ServiceSerializationError("Expected a CodeIntelServiceResult instance.")
+    ev = service_result.result.evidence
+    return {
+        "advisory": True,
+        "analysis_id": service_result.analysis_id,
+        "analyzed_at": service_result.analyzed_at.isoformat(),
+        "evidence": {
+            "dependencies": [
+                {
+                    "imported_names": list(d.imported_names),
+                    "is_internal": d.is_internal,
+                    "kind": d.kind.value,
+                    "location": _ser_loc(d.location),
+                    "origin": d.origin.value,
+                    "source_module": d.source_module,
+                    "target_module": d.target_module,
+                }
+                for d in ev.dependencies
+            ],
+            "files": [
+                {
+                    "file_sha256": f.file_sha256,
+                    "line_count": f.line_count,
+                    "relative_path": f.relative_path,
+                    "size_bytes": f.size_bytes,
+                }
+                for f in ev.files
+            ],
+            "issues": [
+                {
+                    "code": i.code,
+                    "message": i.message,
+                    "relative_path": i.relative_path,
+                    "severity": i.severity.value,
+                }
+                for i in ev.issues
+            ],
+            "root_label": ev.root_label,
+            "routes": [
+                {
+                    "framework": r.framework.value,
+                    "handler_qualified_name": r.handler_qualified_name,
+                    "http_method": r.http_method,
+                    "location": _ser_loc(r.location),
+                    "origin": r.origin.value,
+                    "path": r.path,
+                    "request_schema_names": list(r.request_schema_names),
+                    "response_schema_name": r.response_schema_name,
+                    "route_id": r.route_id,
+                    "status_code_hint": r.status_code_hint,
+                }
+                for r in ev.routes
+            ],
+            "schemas": [
+                {
+                    "base_classes": list(s.base_classes),
+                    "fields": [
+                        {
+                            "default_present": fld.default_present,
+                            "has_default_factory": fld.has_default_factory,
+                            "name": fld.name,
+                            "requiredness": fld.requiredness.value,
+                            "type_annotation": fld.type_annotation,
+                        }
+                        for fld in s.fields
+                    ],
+                    "location": _ser_loc(s.location),
+                    "name": s.name,
+                    "origin": s.origin.value,
+                    "schema_id": s.schema_id,
+                }
+                for s in ev.schemas
+            ],
+            "snapshot_consistent": ev.snapshot_consistent,
+            "symbols": [
+                {
+                    "decorators": list(sym.decorators),
+                    "kind": sym.kind.value,
+                    "location": _ser_loc(sym.location),
+                    "module_name": sym.module_name,
+                    "name": sym.name,
+                    "origin": sym.origin.value,
+                    "qualified_name": sym.qualified_name,
+                    "signature": sym.signature,
+                    "symbol_id": sym.symbol_id,
+                }
+                for sym in ev.symbols
+            ],
+            "truncated": ev.truncated,
+        },
+        "saved_artifact_name": service_result.saved_artifact_name,
+        "schema_version": service_result.schema_version,
+        "source_root_label": service_result.source_root_label,
+        "spec_id": service_result.spec_id,
+        "spec_name": service_result.spec_name,
+        "traceability_links": [
+            {
+                "match_reasons": list(link.match_reasons),
+                "match_strength": link.match_strength.value,
+                "origin": link.origin.value,
+                "requirement_id": link.requirement_id,
+                "target_id": link.target_id,
+                "target_kind": link.target_kind,
+            }
+            for link in service_result.result.traceability_links
+        ],
+        "unmapped_requirement_ids": list(service_result.unmapped_requirement_ids),
+    }
+
+
+def deserialize_code_analysis(data: Mapping[str, Any]) -> CodeIntelServiceResult:
+    """Strictly validate and deserialize a persisted CodeIntelServiceResult."""
+    if not isinstance(data, Mapping):
+        raise ServiceSerializationError("Code analysis payload must be a JSON object.")
+    try:
+        p = _CodeAnalysisEnvelopeS.model_validate(dict(data))
+        if p.schema_version != DOMAIN_SERIALIZATION_VERSION:
+            raise ServiceSerializationError(
+                f"Incompatible code analysis schema_version {p.schema_version!r}; "
+                f"expected {DOMAIN_SERIALIZATION_VERSION!r}."
+            )
+        if p.advisory is not True:
+            raise ServiceSerializationError(
+                "Persisted code analysis must remain strictly advisory (advisory=true)."
+            )
+        ev = CodeEvidence(
+            root_label=p.evidence.root_label,
+            files=tuple(
+                FileRecord(
+                    relative_path=f.relative_path,
+                    file_sha256=f.file_sha256,
+                    size_bytes=f.size_bytes,
+                    line_count=f.line_count,
+                )
+                for f in p.evidence.files
+            ),
+            symbols=tuple(
+                SymbolEvidence(
+                    symbol_id=s.symbol_id,
+                    module_name=s.module_name,
+                    name=s.name,
+                    qualified_name=s.qualified_name,
+                    kind=s.kind,
+                    signature=s.signature,
+                    location=_de_loc(s.location),
+                    decorators=tuple(s.decorators),
+                    origin=s.origin,
+                )
+                for s in p.evidence.symbols
+            ),
+            schemas=tuple(
+                SchemaEvidence(
+                    schema_id=s.schema_id,
+                    name=s.name,
+                    base_classes=tuple(s.base_classes),
+                    fields=tuple(
+                        SchemaField(
+                            name=fld.name,
+                            type_annotation=fld.type_annotation,
+                            requiredness=fld.requiredness,
+                            default_present=fld.default_present,
+                            has_default_factory=fld.has_default_factory,
+                        )
+                        for fld in s.fields
+                    ),
+                    location=_de_loc(s.location),
+                    origin=s.origin,
+                )
+                for s in p.evidence.schemas
+            ),
+            routes=tuple(
+                RouteEvidence(
+                    route_id=r.route_id,
+                    framework=r.framework,
+                    http_method=r.http_method,
+                    path=r.path,
+                    handler_qualified_name=r.handler_qualified_name,
+                    location=_de_loc(r.location),
+                    request_schema_names=tuple(r.request_schema_names),
+                    response_schema_name=r.response_schema_name,
+                    status_code_hint=r.status_code_hint,
+                    origin=r.origin,
+                )
+                for r in p.evidence.routes
+            ),
+            dependencies=tuple(
+                DependencyEdge(
+                    source_module=d.source_module,
+                    target_module=d.target_module,
+                    imported_names=tuple(d.imported_names),
+                    is_internal=d.is_internal,
+                    location=_de_loc(d.location),
+                    kind=d.kind,
+                    origin=d.origin,
+                )
+                for d in p.evidence.dependencies
+            ),
+            issues=tuple(
+                ScanIssue(
+                    relative_path=i.relative_path,
+                    code=i.code,
+                    severity=i.severity,
+                    message=i.message,
+                )
+                for i in p.evidence.issues
+            ),
+            truncated=p.evidence.truncated,
+            snapshot_consistent=p.evidence.snapshot_consistent,
+        )
+        links = tuple(
+            TraceabilityLink(
+                requirement_id=link.requirement_id,
+                target_kind=link.target_kind,
+                target_id=link.target_id,
+                match_strength=link.match_strength,
+                match_reasons=tuple(link.match_reasons),
+                origin=link.origin,
+            )
+            for link in p.traceability_links
+        )
+        analysis = CodeAnalysisResult(evidence=ev, traceability_links=links)
+        return CodeIntelServiceResult(
+            analysis_id=p.analysis_id,
+            source_root_label=p.source_root_label,
+            analyzed_at=datetime.fromisoformat(p.analyzed_at),
+            result=analysis,
+            spec_name=p.spec_name,
+            spec_id=p.spec_id,
+            unmapped_requirement_ids=tuple(p.unmapped_requirement_ids),
+            saved_artifact_name=p.saved_artifact_name,
+            from_cache=True,
+            schema_version=p.schema_version,
+        )
+    except (ValidationError, ValueError) as exc:
+        if isinstance(exc, ServiceSerializationError):
+            raise
+        raise ServiceSerializationError(f"Invalid code analysis data: {exc}") from exc

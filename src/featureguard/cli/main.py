@@ -10,6 +10,10 @@ from featureguard.cli.commands import (
     handle_bindings_import,
     handle_bindings_init,
     handle_bindings_show,
+    handle_code_evidence,
+    handle_code_export,
+    handle_code_inspect,
+    handle_code_trace,
     handle_config_init,
     handle_config_show,
     handle_config_validate,
@@ -34,6 +38,7 @@ from featureguard.cli.output import OutputWriter
 from featureguard.cli.parser import build_parser
 from featureguard.llm.base import LLMProvider
 from featureguard.services import (
+    CodeIntelService,
     DoctorService,
     ModelReviewService,
     ProjectService,
@@ -163,6 +168,7 @@ def main(
     verification_service: VerificationService | None = None,
     report_service: ReportService | None = None,
     doctor_service: DoctorService | None = None,
+    code_intel_service: CodeIntelService | None = None,
     provider_factory: Callable[[], LLMProvider | None] | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
@@ -199,6 +205,7 @@ def main(
     ver_svc = verification_service or VerificationService(req_svc, mod_svc)
     rep_svc = report_service or ReportService(ver_svc)
     doc_svc = doctor_service or DoctorService()
+    code_svc = code_intel_service or CodeIntelService(req_svc)
 
     try:
         if args.command == "init":
@@ -336,6 +343,28 @@ def main(
                     args, project_service=proj_svc, output=output, cwd=cwd
                 )
             output.error("Missing config subcommand. Expected 'show', 'init', or 'validate'.")
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "code":
+            subcmd = getattr(args, "code_command", None)
+            if subcmd == "inspect":
+                return handle_code_inspect(
+                    args, code_service=code_svc, output=output, cwd=cwd
+                )
+            if subcmd == "trace":
+                return handle_code_trace(
+                    args, code_service=code_svc, output=output, cwd=cwd
+                )
+            if subcmd == "evidence":
+                return handle_code_evidence(
+                    args, code_service=code_svc, output=output, cwd=cwd
+                )
+            if subcmd == "export":
+                return handle_code_export(
+                    args, code_service=code_svc, output=output, cwd=cwd
+                )
+            output.error(
+                "Missing code subcommand. Expected 'inspect', 'trace', 'evidence', or 'export'."
+            )
             return int(ExitCode.INVALID_USAGE)
 
         parser.print_help(file=stdout)

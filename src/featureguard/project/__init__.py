@@ -51,6 +51,7 @@ from featureguard.project.storage import (
     validate_safe_relative_name,
     write_atomic_json_file,
     write_atomic_json_value,
+    write_atomic_text_file,
 )
 from featureguard.project.validation import validate_project
 
@@ -98,4 +99,5 @@ __all__ = [
     "validate_safe_relative_name",
     "write_atomic_json_file",
     "write_atomic_json_value",
+    "write_atomic_text_file",
 ]

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import MappingProxyType
 
+from featureguard.code_intel.pipeline import CodeAnalysisResult
 from featureguard.explainer.models import ExplanationResult
 from featureguard.llm.base import ProviderHealthResult
 from featureguard.oracle.models import VerificationReport
@@ -152,3 +153,19 @@ class ConfigValidationResult:
     project_config_path: str | None
     project_config_exists: bool
     issues: tuple[ConfigValidationIssue, ...] = ()
+
+
+@dataclass(frozen=True)
+class CodeIntelServiceResult:
+    """Immutable, strictly advisory result of CodeIntelService analysis or retrieval."""
+
+    analysis_id: str
+    source_root_label: str
+    analyzed_at: datetime
+    result: CodeAnalysisResult
+    spec_name: str | None = None
+    spec_id: str | None = None
+    unmapped_requirement_ids: tuple[str, ...] = ()
+    saved_artifact_name: str | None = None
+    from_cache: bool = False
+    schema_version: str = DOMAIN_SERIALIZATION_VERSION

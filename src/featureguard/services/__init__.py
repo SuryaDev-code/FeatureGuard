@@ -1,5 +1,6 @@
 """Framework-agnostic Application Service Layer for FeatureGuard (M8.2)."""
 
+from featureguard.services.code_intel_service import CodeIntelService
 from featureguard.services.doctor_service import DoctorService
 from featureguard.services.errors import (
     ServiceApprovalError,
@@ -13,6 +14,7 @@ from featureguard.services.model_service import ModelReviewService
 from featureguard.services.models import (
     ApprovalServiceResult,
     CandidateModelServiceResult,
+    CodeIntelServiceResult,
     ConfigShowResult,
     ConfigValidationIssue,
     ConfigValidationResult,
@@ -28,6 +30,7 @@ from featureguard.services.requirement_service import RequirementReviewService
 from featureguard.services.serialization import (
     deserialize_action_bindings,
     deserialize_approval_record,
+    deserialize_code_analysis,
     deserialize_enrichment_result,
     deserialize_explanation_result,
     deserialize_initial_setup,
@@ -36,6 +39,7 @@ from featureguard.services.serialization import (
     deserialize_verification_report,
     serialize_action_bindings,
     serialize_approval_record,
+    serialize_code_analysis,
     serialize_enrichment_result,
     serialize_explanation_result,
     serialize_initial_setup,
@@ -53,6 +57,8 @@ from featureguard.services.verification_service import VerificationService
 __all__ = [
     "ApprovalServiceResult",
     "CandidateModelServiceResult",
+    "CodeIntelService",
+    "CodeIntelServiceResult",
     "ConfigShowResult",
     "ConfigValidationIssue",
     "ConfigValidationResult",
@@ -78,6 +84,7 @@ __all__ = [
     "explain_verification_report",
     "deserialize_action_bindings",
     "deserialize_approval_record",
+    "deserialize_code_analysis",
     "deserialize_enrichment_result",
     "deserialize_explanation_result",
     "deserialize_initial_setup",
@@ -86,6 +93,7 @@ __all__ = [
     "deserialize_verification_report",
     "serialize_action_bindings",
     "serialize_approval_record",
+    "serialize_code_analysis",
     "serialize_enrichment_result",
     "serialize_explanation_result",
     "serialize_initial_setup",

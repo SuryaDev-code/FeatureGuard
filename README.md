@@ -117,6 +117,10 @@ Registered commands:
 | `featureguard config show` | Display configuration locations, precedence, and secret-safe effective values. |
 | `featureguard config init [--overwrite]` | Create a default global configuration file. |
 | `featureguard config validate` | Validate global and optional project configuration. |
+| `featureguard code inspect --source <dir> [--spec <name>] [--framework <fw>] [--limit <n>] [--save-as <name>] [--overwrite]` | Statically inspect candidate Python source code (routes, symbols, schemas, imports) as strictly advisory M5 evidence. |
+| `featureguard code trace (--analysis <name> \| --source <dir>) [--unmapped-only]` | View advisory requirement-to-code traceability and unmapped requirements. |
+| `featureguard code evidence <target_id> (--analysis <name> \| --source <dir>)` | Inspect bounded static evidence and source location for a route, symbol, or schema ID. |
+| `featureguard code export --format json\|markdown --analysis <name> --out <file> [--overwrite]` | Export a persisted advisory Code Intelligence report to JSON or Markdown. |
 
 ### Exit Codes
 - `0`: Success (`OK` / `pass` / `compiled_no_target` / healthy `doctor`).

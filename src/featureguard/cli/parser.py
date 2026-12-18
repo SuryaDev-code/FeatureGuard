@@ -677,4 +677,94 @@ def build_parser() -> argparse.ArgumentParser:
     )
     config_validate.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    # featureguard code {inspect, trace, evidence, export}
+    code_parser = subparsers.add_parser(
+        "code",
+        formatter_class=_RAW_HELP,
+        help="Run strictly advisory static Code Intelligence (M5) against Python source code.",
+        description=(
+            "Statically inspect Python source code (AST, FastAPI/Flask routes, Pydantic schemas,\n"
+            "imports) and requirement traceability without importing or executing candidate code.\n"
+            "ADVISORY ONLY: Static evidence never produces M4 verdicts or approves models/bindings."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard code inspect --source .\\candidate_app --spec spec --save-as scan_01\n"
+            "  featureguard code trace --analysis scan_01\n"
+            "  featureguard code evidence ROUTE-001 --analysis scan_01\n"
+            "  featureguard code export --format markdown --analysis scan_01 --out code_report.md"
+        ),
+    )
+    code_subparsers = code_parser.add_subparsers(
+        dest="code_command",
+        metavar="SUBCOMMAND",
+    )
+
+    code_inspect = code_subparsers.add_parser(
+        "inspect",
+        formatter_class=_RAW_HELP,
+        help="Statically inspect a candidate Python source directory (routes, symbols, schemas, imports).",
+        epilog="Example:\n  featureguard code inspect --source .\\candidate_app --spec spec --save-as scan_01",
+    )
+    code_inspect.add_argument("--source", dest="source_dir", required=True, help="Path to the candidate Python source directory.")
+    code_inspect.add_argument("--spec", dest="spec_name", default=None, help="Optional requirement spec name for advisory traceability.")
+    code_inspect.add_argument(
+        "--framework",
+        dest="framework",
+        default=None,
+        choices=["fastapi", "flask", "unknown"],
+        help="Filter displayed routes by detected framework ('fastapi', 'flask', or 'unknown').",
+    )
+    code_inspect.add_argument(
+        "--limit",
+        dest="limit",
+        type=int,
+        default=None,
+        help="Override max scanned files limit (positive integer).",
+    )
+    code_inspect.add_argument("--save-as", dest="save_as", default=None, help="Save advisory analysis under artifacts/ for trace/evidence/export.")
+    code_inspect.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    code_inspect.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    code_trace = code_subparsers.add_parser(
+        "trace",
+        formatter_class=_RAW_HELP,
+        help="View advisory requirement-to-code traceability and unmapped requirements.",
+        epilog="Example:\n  featureguard code trace --analysis scan_01 --unmapped-only",
+    )
+    code_trace.add_argument("--analysis", dest="analysis_name", default=None, help="Saved code analysis artifact name.")
+    code_trace.add_argument("--source", dest="source_dir", default=None, help="Candidate source directory for a fresh scan (if --analysis omitted).")
+    code_trace.add_argument("--spec", dest="spec_name", default=None, help="Specification name when scanning --source directly (default: spec).")
+    code_trace.add_argument("--unmapped-only", dest="unmapped_only", action="store_true", help="Show only requirements without static code matches.")
+    code_trace.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    code_evidence = code_subparsers.add_parser(
+        "evidence",
+        formatter_class=_RAW_HELP,
+        help="Inspect bounded static evidence and location for a route, symbol, or schema ID.",
+        epilog="Example:\n  featureguard code evidence ROUTE-001 --analysis scan_01",
+    )
+    code_evidence.add_argument("target_id", help="Route, symbol, or schema identifier from 'code inspect' or 'code trace'.")
+    code_evidence.add_argument("--analysis", dest="analysis_name", default=None, help="Saved code analysis artifact name.")
+    code_evidence.add_argument("--source", dest="source_dir", default=None, help="Candidate source directory for a fresh scan (if --analysis omitted).")
+    code_evidence.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    code_export = code_subparsers.add_parser(
+        "export",
+        formatter_class=_RAW_HELP,
+        help="Export a previously saved advisory Code Intelligence analysis to JSON or Markdown.",
+        epilog="Example:\n  featureguard code export --format markdown --analysis scan_01 --out code_report.md",
+    )
+    code_export.add_argument(
+        "--format",
+        dest="report_format",
+        required=True,
+        choices=["json", "markdown", "md"],
+        help="Export format ('json' or 'markdown').",
+    )
+    code_export.add_argument("--analysis", dest="analysis_name", required=True, help="Saved code analysis artifact name.")
+    code_export.add_argument("--out", dest="output_path", required=True, help="Destination file path for the exported report.")
+    code_export.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    code_export.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
     return parser

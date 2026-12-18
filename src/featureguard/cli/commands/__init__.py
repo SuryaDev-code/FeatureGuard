@@ -5,6 +5,12 @@ from featureguard.cli.commands.bindings import (
     handle_bindings_init,
     handle_bindings_show,
 )
+from featureguard.cli.commands.code import (
+    handle_code_evidence,
+    handle_code_export,
+    handle_code_inspect,
+    handle_code_trace,
+)
 from featureguard.cli.commands.config import (
     handle_config_init,
     handle_config_show,
@@ -36,6 +42,10 @@ __all__ = [
     "handle_bindings_import",
     "handle_bindings_init",
     "handle_bindings_show",
+    "handle_code_evidence",
+    "handle_code_export",
+    "handle_code_inspect",
+    "handle_code_trace",
     "handle_config_init",
     "handle_config_show",
     "handle_config_validate",

@@ -49,6 +49,7 @@ class CLIHelpTests(unittest.TestCase):
                 "report",
                 "bindings",
                 "config",
+                "code",
             },
         )
 
