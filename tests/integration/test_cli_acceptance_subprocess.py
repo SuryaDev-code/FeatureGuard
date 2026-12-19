@@ -6,17 +6,28 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import unittest
 
 
 def _cli_exe() -> str:
-    scripts_dir = Path(sys.executable).parent
-    exe = scripts_dir / ("featureguard.exe" if os.name == "nt" else "featureguard")
-    if not exe.exists():
-        raise FileNotFoundError(f"Installed featureguard entry point not found at {exe}")
-    return str(exe)
+    exe_name = "featureguard.exe" if os.name == "nt" else "featureguard"
+    candidates: list[Path] = []
+    scripts_dir = sysconfig.get_path("scripts")
+    if scripts_dir:
+        candidates.append(Path(scripts_dir) / exe_name)
+    exe_parent = Path(sys.executable).parent / exe_name
+    if exe_parent not in candidates:
+        candidates.append(exe_parent)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    checked = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(
+        f"Installed featureguard entry point not found. Checked: {checked}"
+    )
 
 
 class _FakeOllamaHandler(BaseHTTPRequestHandler):
