@@ -1,0 +1,93 @@
+"""FeatureGuard M11 Intelligent Failure Diagnostics (M11.2 foundation)."""
+
+from featureguard.diagnostics.capture import capture_failure_case
+from featureguard.diagnostics.config import DiagnosticLimits
+from featureguard.diagnostics.localizer import (
+    FAULT_LOCALIZATION_SCHEMA_VERSION,
+    EvidenceGap,
+    EvidenceGapKind,
+    FaultEvidenceTier,
+    FaultLocalizationReport,
+    FaultLocationCandidate,
+    RequirementFaultAssessment,
+    localize_faults,
+)
+from featureguard.diagnostics.renderer import (
+    render_diagnostic_workflow_markdown,
+    serialize_diagnostic_workflow,
+)
+from featureguard.diagnostics.reproducer import (
+    COMPARISON_SCHEMA_VERSION,
+    MUTATING_HTTP_METHODS,
+    REPRODUCER_SCHEMA_VERSION,
+    AssertionChange,
+    ComparisonStatus,
+    FailureComparisonReport,
+    ReproductionApproval,
+    ReproductionApprovalRequest,
+    ReproductionDiagnostic,
+    ReproductionResult,
+    ReproductionStatus,
+    RequirementChange,
+    compare_failure_runs,
+    prepare_reproduction,
+    reproduce_failure,
+)
+from featureguard.diagnostics.workflow import (
+    DIAGNOSTIC_WORKFLOW_SCHEMA_VERSION,
+    DiagnosticStep,
+    DiagnosticWorkflow,
+    WorkflowGenerationDiagnostic,
+    WorkflowStepKind,
+    generate_diagnostic_workflow,
+)
+from featureguard.diagnostics.models import (
+    FAILURE_CASE_SCHEMA_VERSION,
+    FailureCase,
+    SanitizedAssertionCitation,
+    compute_failure_case_sha256,
+    deserialize_failure_case,
+    serialize_failure_case,
+)
+
+__all__ = [
+    "FAILURE_CASE_SCHEMA_VERSION",
+    "COMPARISON_SCHEMA_VERSION",
+    "DIAGNOSTIC_WORKFLOW_SCHEMA_VERSION",
+    "FAULT_LOCALIZATION_SCHEMA_VERSION",
+    "MUTATING_HTTP_METHODS",
+    "REPRODUCER_SCHEMA_VERSION",
+    "AssertionChange",
+    "ComparisonStatus",
+    "DiagnosticLimits",
+    "DiagnosticStep",
+    "DiagnosticWorkflow",
+    "EvidenceGap",
+    "EvidenceGapKind",
+    "FailureCase",
+    "FailureComparisonReport",
+    "FaultEvidenceTier",
+    "FaultLocalizationReport",
+    "FaultLocationCandidate",
+    "ReproductionApproval",
+    "ReproductionApprovalRequest",
+    "ReproductionDiagnostic",
+    "ReproductionResult",
+    "ReproductionStatus",
+    "RequirementChange",
+    "RequirementFaultAssessment",
+    "SanitizedAssertionCitation",
+    "WorkflowGenerationDiagnostic",
+    "WorkflowStepKind",
+    "capture_failure_case",
+    "compare_failure_runs",
+    "compute_failure_case_sha256",
+    "deserialize_failure_case",
+    "generate_diagnostic_workflow",
+    "localize_faults",
+    "prepare_reproduction",
+    "render_diagnostic_workflow_markdown",
+    "reproduce_failure",
+    "serialize_diagnostic_workflow",
+    "serialize_failure_case",
+]

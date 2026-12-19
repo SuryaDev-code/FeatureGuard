@@ -873,4 +873,66 @@ def build_parser() -> argparse.ArgumentParser:
     cand_import.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
     cand_import.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
+    # featureguard diagnose
+    diag_parser = subparsers.add_parser(
+        "diagnose",
+        formatter_class=_RAW_HELP,
+        help="Capture, localize, generate workflows, prepare reproductions, and compare failures (M11).",
+        description=(
+            "Advisory failure diagnostics built on authoritative M4 verification runs\n"
+            "and M10 deep code intelligence. Never overrides M4 verdicts or edits source."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard diagnose capture run_01\n"
+            "  featureguard diagnose localize <failure-case-id> --source ./app --spec spec\n"
+            "  featureguard diagnose workflow <failure-case-id> --source ./app --spec spec --out workflow.md\n"
+            "  featureguard diagnose compare <failure-case-id> run_01 run_02"
+        ),
+    )
+    diag_sub = diag_parser.add_subparsers(dest="diagnose_command", metavar="<subcommand>")
+
+    d_cap = diag_sub.add_parser("capture", help="Capture a secret-safe FailureCase from a saved run.")
+    d_cap.add_argument("run_name", help="Saved verification run name.")
+    d_cap.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    d_cap.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    d_list = diag_sub.add_parser("list", help="List persisted FailureCase IDs.")
+    d_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    d_show = diag_sub.add_parser("show", help="Show a persisted FailureCase.")
+    d_show.add_argument("failure_case_id", help="Persisted FailureCase ID.")
+    d_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    d_loc = diag_sub.add_parser("localize", help="Generate a deterministic fault-localization report.")
+    d_loc.add_argument("failure_case_id", help="Persisted FailureCase ID.")
+    d_loc.add_argument("--source", dest="source_dir", default=None, help="Optional candidate source directory.")
+    d_loc.add_argument("--spec", dest="spec_name", default=None, help="Optional saved specification name.")
+    d_loc.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    d_loc.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    d_wf = diag_sub.add_parser("workflow", help="Generate an ordered investigation workflow.")
+    d_wf.add_argument("failure_case_id", help="Persisted FailureCase ID.")
+    d_wf.add_argument("--source", dest="source_dir", default=None, help="Optional candidate source directory.")
+    d_wf.add_argument("--spec", dest="spec_name", default=None, help="Optional saved specification name.")
+    d_wf.add_argument("--format", dest="report_format", default="markdown", choices=["json", "markdown", "md"], help="Export format when --out is given.")
+    d_wf.add_argument("--out", dest="output_path", default=None, help="Optional output file path.")
+    d_wf.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    d_wf.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    d_prep = diag_sub.add_parser("prepare-reproduction", help="Prepare a fingerprinted reproduction request (no execution).")
+    d_prep.add_argument("failure_case_id", help="Persisted FailureCase ID.")
+    d_prep.add_argument("--target-url", dest="target_url", required=True, help="Target base URL.")
+    d_prep.add_argument("--methods", dest="methods", default="GET", help="Comma-separated HTTP methods (default: GET).")
+    d_prep.add_argument("--candidate", dest="candidate_name", default=None, help="Optional CandidateConfig name.")
+    d_prep.add_argument("--spec", dest="spec_name", default=None, help="Optional saved specification name.")
+    d_prep.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    d_cmp = diag_sub.add_parser("compare", help="Compare original and reproduced M4 verification runs.")
+    d_cmp.add_argument("failure_case_id", help="Persisted FailureCase ID.")
+    d_cmp.add_argument("original_run_name", help="Original saved run name.")
+    d_cmp.add_argument("new_run_name", help="New saved run name.")
+    d_cmp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    d_cmp.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
     return parser

@@ -6,7 +6,7 @@
 
 FeatureGuard independently verifies whether an AI-generated REST application satisfies its original natural-language requirements. Expected behaviour is derived strictly from the user's requirements and validated human clarifications — never from candidate application source code, comments, or candidate-authored tests.
 
-## Architecture (M1–M8)
+## Architecture (M1–M11)
 
 - **M1 — Foundation & Safety:** Configuration management (`Settings`), SSRF/target-URL and IP safety validation (`validate_target_url`).
 - **M2 — Deterministic HTTP Runner:** Connection-pinned HTTP sequence executor (`httpx`/`httpcore`), variable extraction/substitution, response/deadline limits, and secret-safe `ExecutionTrace` redaction.
@@ -16,6 +16,9 @@ FeatureGuard independently verifies whether an AI-generated REST application sat
 - **M6 — StateFlow Intelligence & Unified Orchestration:** Typed `StateModel`, abstract-state simulation, dependency graph, bounded scenario generation, `STRICT_BUNDLE` compiler, and `run_verification_workflow` coordinator.
 - **M7 — Hardened AI Integration:** Bounded `OllamaProvider` (`/api/chat` + `/api/tags` `SupportsHealthCheck`), AI-assisted StateFlow enrichment with SHA-256-bound human approval (`ModelApprovalRecord`), and read-only M7.5B `VerificationExplanation`.
 - **M8 — Productization & CLI:** Workspace persistence (`src/featureguard/project/`), framework-agnostic application services (`src/featureguard/services/`), and the `featureguard` CLI (`src/featureguard/cli/`).
+- **M9 — Packaging, Developer Experience & Candidate Profiles:** Distribution metadata, CI/CD automation, advisory Code Intelligence CLI, runnable Student Management examples, execution-boundary secret references (`env:<VAR>`), and `CandidateConfig` profiles.
+- **M10 — Deep Code Intelligence (Advisory):** Deterministic codebase indexing, cross-module call graph, data-flow tracing, execution-path analysis, and requirement-to-code evidence mapping. Strictly static and advisory; never establishes runtime behaviour.
+- **M11 — Intelligent Failure Diagnostics (Advisory):** Secret-safe `FailureCase` capture, deterministic fault localization, investigation workflow generation/export, fingerprinted controlled reproduction requests, and M4 run comparison.
 
 ---
 
@@ -121,6 +124,14 @@ Registered commands:
 | `featureguard code trace (--analysis <name> \| --source <dir>) [--unmapped-only]` | View advisory requirement-to-code traceability and unmapped requirements. |
 | `featureguard code evidence <target_id> (--analysis <name> \| --source <dir>)` | Inspect bounded static evidence and source location for a route, symbol, or schema ID. |
 | `featureguard code export --format json\|markdown --analysis <name> --out <file> [--overwrite]` | Export a persisted advisory Code Intelligence report to JSON or Markdown. |
+| `featureguard code analyze --source <dir> [--deep] [--spec <name>] [--save-as <name>] [--format json\|markdown] [--out <file>] [--overwrite]` | Run shallow M5 analysis (default) or opt-in M10.2–M10.6 deep structural analysis (strictly advisory). |
+| `featureguard diagnose capture <run-name> [--overwrite]` | Capture a secret-safe `FailureCase` from a persisted M4 verification run. |
+| `featureguard diagnose list` | List persisted `FailureCase` IDs in the workspace. |
+| `featureguard diagnose show <failure-case-id>` | Inspect a persisted `FailureCase` and its missing historical artifacts. |
+| `featureguard diagnose localize <failure-case-id> [--source <dir>] [--spec <name>] [--overwrite]` | Generate a deterministic, advisory `FaultLocalizationReport`. |
+| `featureguard diagnose workflow <failure-case-id> [--source <dir>] [--spec <name>] [--format json\|markdown] [--out <file>] [--overwrite]` | Generate and optionally export an evidence-linked developer investigation checklist. |
+| `featureguard diagnose prepare-reproduction <failure-case-id> --target-url <url> [--methods GET,POST,...] [--candidate <name>] [--spec <name>]` | Prepare a fingerprinted reproduction approval request without executing HTTP requests. |
+| `featureguard diagnose compare <failure-case-id> <original-run-name> <new-run-name> [--overwrite]` | Compare original and reproduced M4 verification reports without overriding M4 verdicts. |
 
 ### Exit Codes
 - `0`: Success (`OK` / `pass` / `compiled_no_target` / healthy `doctor`).
@@ -164,6 +175,9 @@ Precedence (highest to lowest):
 - **No Plaintext Secrets:** `ActionBinding` headers containing sensitive keys must use `{{var}}` placeholders; runtime secret injection beyond extracted variables/placeholders is not persisted to disk.
 - **Deterministic Model Persistence:** `featureguard model generate` without `--ai` builds and displays the deterministic `StateModel` skeleton without saving a separate candidate artifact (`models/` stores `StateModelEnrichmentResult` candidates).
 - **Report Formats:** Only sanitized JSON and Markdown exports are supported (no HTML/PDF).
+- **Static vs. Runtime Evidence:** M5/M10 static analysis and M11 fault localization are strictly advisory; they correlate source structure with requirements/failures and never establish runtime pass/fail behaviour. Only M4 evaluation of live M2 HTTP observations produces verification verdicts.
+- **Reproduction Execution Boundary:** `featureguard diagnose prepare-reproduction` only creates a fingerprinted approval request and never sends HTTP requests. Approved controlled reproduction execution is currently available via `DiagnosticsService.execute_reproduction()` in Python, not through the CLI.
+- **Package vs. Schema Compatibility Version:** `featureguard --version` reports the installed package version (`0.2.0rc1`). Project manifests and `init`/`project info`/`doctor` also display `FEATUREGUARD_COMPAT_VERSION` (`0.1.0`, JSON key `featureguard_version`), which is the workspace schema compatibility identifier, not the package release version.
 
 ---
 

@@ -436,8 +436,16 @@ def handle_code_analyze(
     overwrite = bool(getattr(args, "overwrite", False))
     report_format = getattr(args, "report_format", None)
     out_arg = getattr(args, "output_path", None)
-    has_proj_arg = getattr(args, "sub_project_path", None) or getattr(args, "project_path", None)
-    project_path = resolve_project_path(args, cwd) if (has_proj_arg or spec_name or save_as) else None
+    has_proj_arg = getattr(args, "sub_project_path", None) or getattr(args, "global_project_path", None)
+    project_path = (
+        resolve_project_path(
+            getattr(args, "global_project_path", None),
+            getattr(args, "sub_project_path", None),
+            cwd=cwd,
+        )
+        if (has_proj_arg or spec_name or save_as)
+        else None
+    )
 
     if not deep:
         res = code_service.analyze_source(

@@ -108,7 +108,7 @@ def handle_project_info(
         output.field("Project Name", info.project_name)
         output.field("Project ID", info.project_id)
         output.field("Project Version (Schema)", info.schema_version)
-        output.field("FeatureGuard Version", info.featureguard_version)
+        output.field("Compatibility Version (Schema)", info.featureguard_version)
         output.field("Location", info.root_path)
 
         output.heading("Required Directories")

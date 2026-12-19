@@ -76,7 +76,7 @@ def handle_doctor(
         )
 
         output.heading("FeatureGuard Installation / Version")
-        output.field("FeatureGuard Version", report.featureguard_version)
+        output.field("Compatibility Version (Schema)", report.featureguard_version)
         for schema_name, schema_ver in sorted(report.supported_schemas.items()):
             output.field(f"Schema ({schema_name})", schema_ver)
 

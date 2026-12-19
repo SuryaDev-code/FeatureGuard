@@ -69,6 +69,7 @@ __all__ = [
     "ConfigValidationIssue",
     "ConfigValidationResult",
     "DOMAIN_SERIALIZATION_VERSION",
+    "DiagnosticsService",
     "DoctorCheckItem",
     "DoctorReport",
     "DoctorService",
@@ -109,3 +110,11 @@ __all__ = [
     "serialize_spec",
     "serialize_verification_report",
 ]
+
+
+def __getattr__(name: str):
+    if name == "DiagnosticsService":
+        from featureguard.services.diagnostics_service import DiagnosticsService
+
+        return DiagnosticsService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

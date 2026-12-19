@@ -27,6 +27,13 @@ from featureguard.cli.commands import (
     handle_config_init,
     handle_config_show,
     handle_config_validate,
+    handle_diagnose_capture,
+    handle_diagnose_compare,
+    handle_diagnose_list,
+    handle_diagnose_localize,
+    handle_diagnose_prepare_reproduction,
+    handle_diagnose_show,
+    handle_diagnose_workflow,
     handle_doctor,
     handle_init,
     handle_model_approve,
@@ -50,6 +57,7 @@ from featureguard.llm.base import LLMProvider
 from featureguard.services import (
     CandidateService,
     CodeIntelService,
+    DiagnosticsService,
     DoctorService,
     ModelReviewService,
     ProjectService,
@@ -219,6 +227,12 @@ def main(
     rep_svc = report_service or ReportService(ver_svc)
     doc_svc = doctor_service or DoctorService()
     code_svc = code_intel_service or CodeIntelService(req_svc)
+    diag_svc = DiagnosticsService(
+        verification_service=ver_svc,
+        requirement_service=req_svc,
+        candidate_service=cand_svc,
+        model_service=mod_svc,
+    )
 
     try:
         if args.command == "init":
@@ -405,6 +419,26 @@ def main(
                 return handle_candidate_import(args, candidate_service=cand_svc, output=output, cwd=cwd)
             output.error(
                 "Missing candidate subcommand. Expected 'create', 'list', 'show', 'set-env', 'unset-env', 'link-spec', 'validate', 'export', or 'import'."
+            )
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "diagnose":
+            subcmd = getattr(args, "diagnose_command", None)
+            if subcmd == "capture":
+                return handle_diagnose_capture(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "list":
+                return handle_diagnose_list(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "show":
+                return handle_diagnose_show(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "localize":
+                return handle_diagnose_localize(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "workflow":
+                return handle_diagnose_workflow(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "prepare-reproduction":
+                return handle_diagnose_prepare_reproduction(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            if subcmd == "compare":
+                return handle_diagnose_compare(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
+            output.error(
+                "Missing diagnose subcommand. Expected 'capture', 'list', 'show', 'localize', 'workflow', 'prepare-reproduction', or 'compare'."
             )
             return int(ExitCode.INVALID_USAGE)
 

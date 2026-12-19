@@ -28,6 +28,15 @@ from featureguard.cli.commands.config import (
     handle_config_show,
     handle_config_validate,
 )
+from featureguard.cli.commands.diagnose import (
+    handle_diagnose_capture,
+    handle_diagnose_compare,
+    handle_diagnose_list,
+    handle_diagnose_localize,
+    handle_diagnose_prepare_reproduction,
+    handle_diagnose_show,
+    handle_diagnose_workflow,
+)
 from featureguard.cli.commands.doctor import handle_doctor
 from featureguard.cli.commands.init import handle_init
 from featureguard.cli.commands.model import (
@@ -71,6 +80,13 @@ __all__ = [
     "handle_config_init",
     "handle_config_show",
     "handle_config_validate",
+    "handle_diagnose_capture",
+    "handle_diagnose_compare",
+    "handle_diagnose_list",
+    "handle_diagnose_localize",
+    "handle_diagnose_prepare_reproduction",
+    "handle_diagnose_show",
+    "handle_diagnose_workflow",
     "handle_doctor",
     "handle_init",
     "handle_model_approve",

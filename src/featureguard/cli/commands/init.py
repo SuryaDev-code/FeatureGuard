@@ -68,7 +68,7 @@ def handle_init(
         output.field("Project ID", handle.metadata.project_id)
         output.field("Location", handle.root_path)
         output.field("Schema Version", handle.metadata.schema_version)
-        output.field("FeatureGuard Version", handle.metadata.featureguard_version)
+        output.field("Compatibility Version (Schema)", handle.metadata.featureguard_version)
         if description is not None:
             output.field("Description", description.strip())
         output.emit_guidance(steps)

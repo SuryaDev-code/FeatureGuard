@@ -118,10 +118,10 @@ def handle_candidate_list(
     else:
         output.heading("Candidate Configurations")
         if not items:
-            output.text("No candidate configurations found.")
+            output.status_line("info", "No candidate configurations found.")
         else:
             for c in items:
-                output.text(
+                output.line(
                     f"- {c.candidate_name} | target={c.target_base_url or '<unset>'} "
                     f"| spec={c.spec_name or '<unset>'} | env_refs={len(c.env_refs)}"
                 )
@@ -285,7 +285,7 @@ def handle_candidate_validate(
         output.heading(f"Candidate Validation: {res.candidate_name}")
         output.status_line("ok" if res.is_valid else "error", f"Valid: {res.is_valid}")
         for k, var, st in res.env_statuses:
-            output.text(f"  - {k} (env:{var}): {st}")
+            output.line(f"  - {k} (env:{var}): {st}")
         for iss in res.issues:
             output.status_line("error", iss)
 
