@@ -773,6 +773,21 @@ def build_parser() -> argparse.ArgumentParser:
     code_export.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
     code_export.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
 
+    code_analyze = code_subparsers.add_parser(
+        "analyze",
+        formatter_class=_RAW_HELP,
+        help="Run shallow or opt-in --deep advisory code analysis (M10.2-M10.6).",
+        epilog="Example:\n  featureguard code analyze --source ./app --deep --format markdown --out report.md",
+    )
+    code_analyze.add_argument("--source", dest="source_dir", required=True, help="Candidate source directory to analyze.")
+    code_analyze.add_argument("--deep", action="store_true", help="Enable M10.2-M10.6 deep structural analysis.")
+    code_analyze.add_argument("--spec", dest="spec_name", default=None, help="Optional saved specification name for evidence mapping.")
+    code_analyze.add_argument("--save-as", dest="save_as", default=None, help="Optional artifact name to persist analysis in project workspace.")
+    code_analyze.add_argument("--format", dest="report_format", default=None, choices=["json", "markdown", "md"], help="Export format when --out is given.")
+    code_analyze.add_argument("--out", dest="output_path", default=None, help="Optional output path for JSON or Markdown report.")
+    code_analyze.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+    code_analyze.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
     # featureguard candidate
     cand_parser = subparsers.add_parser(
         "candidate",

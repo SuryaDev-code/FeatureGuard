@@ -19,6 +19,7 @@ from featureguard.cli.commands import (
     handle_candidate_show,
     handle_candidate_unset_env,
     handle_candidate_validate,
+    handle_code_analyze,
     handle_code_evidence,
     handle_code_export,
     handle_code_inspect,
@@ -374,8 +375,12 @@ def main(
                 return handle_code_export(
                     args, code_service=code_svc, output=output, cwd=cwd
                 )
+            if subcmd == "analyze":
+                return handle_code_analyze(
+                    args, code_service=code_svc, output=output, cwd=cwd
+                )
             output.error(
-                "Missing code subcommand. Expected 'inspect', 'trace', 'evidence', or 'export'."
+                "Missing code subcommand. Expected 'inspect', 'trace', 'evidence', 'export', or 'analyze'."
             )
             return int(ExitCode.INVALID_USAGE)
         if args.command == "candidate":

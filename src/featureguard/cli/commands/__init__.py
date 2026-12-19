@@ -17,6 +17,7 @@ from featureguard.cli.commands.candidate import (
     handle_candidate_validate,
 )
 from featureguard.cli.commands.code import (
+    handle_code_analyze,
     handle_code_evidence,
     handle_code_export,
     handle_code_inspect,
@@ -62,6 +63,7 @@ __all__ = [
     "handle_candidate_show",
     "handle_candidate_unset_env",
     "handle_candidate_validate",
+    "handle_code_analyze",
     "handle_code_evidence",
     "handle_code_export",
     "handle_code_inspect",

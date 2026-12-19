@@ -416,3 +416,122 @@ def handle_code_export(
         output.field("Output Path", exported)
 
     return int(ExitCode.OK)
+
+
+def handle_code_analyze(
+    args: argparse.Namespace,
+    *,
+    code_service: CodeIntelService,
+    output: OutputWriter,
+    cwd: Path | None = None,
+) -> int:
+    """Run shallow (default) or opt-in --deep advisory code analysis (M10.7)."""
+    source_arg = getattr(args, "source_dir", None)
+    if not source_arg:
+        raise CLIError("--source is required for 'code analyze'.", ExitCode.INVALID_USAGE)
+    source_path = _resolve_cli_path(source_arg, cwd)
+    deep = bool(getattr(args, "deep", False))
+    spec_name = getattr(args, "spec_name", None)
+    save_as = getattr(args, "save_as", None)
+    overwrite = bool(getattr(args, "overwrite", False))
+    report_format = getattr(args, "report_format", None)
+    out_arg = getattr(args, "output_path", None)
+    has_proj_arg = getattr(args, "sub_project_path", None) or getattr(args, "project_path", None)
+    project_path = resolve_project_path(args, cwd) if (has_proj_arg or spec_name or save_as) else None
+
+    if not deep:
+        res = code_service.analyze_source(
+            source_path,
+            project_root=project_path,
+            spec_name=spec_name,
+            save_as=save_as,
+            overwrite=overwrite,
+        )
+        if output.json_mode:
+            output.emit_json(
+                {
+                    "mode": "shallow",
+                    "advisory": True,
+                    "files": len(res.result.evidence.files),
+                    "symbols": len(res.result.evidence.symbols),
+                    "routes": len(res.result.evidence.routes),
+                    "schemas": len(res.result.evidence.schemas),
+                    "truncated": res.result.evidence.truncated,
+                }
+            )
+        else:
+            output.heading("Advisory Code Analysis (Shallow)")
+            output.field("Files", len(res.result.evidence.files))
+            output.field("Symbols", len(res.result.evidence.symbols))
+            output.field("Routes", len(res.result.evidence.routes))
+            output.field("Schemas", len(res.result.evidence.schemas))
+            if res.result.evidence.truncated:
+                output.status_line("warn", "Analysis was truncated by scanner limits.")
+        return int(ExitCode.OK)
+
+    deep_res = code_service.analyze_source_deep(
+        source_path,
+        project_root=project_path,
+        spec_name=spec_name,
+        save_as=save_as,
+        overwrite=overwrite,
+    )
+
+    exported_path: str | None = None
+    if out_arg:
+        fmt = (report_format or "json").lower()
+        target = _resolve_cli_path(out_arg, cwd)
+        if fmt == "json":
+            exported_path = str(
+                code_service.export_deep_analysis_json(deep_res, target, overwrite=overwrite)
+            )
+        elif fmt in ("markdown", "md"):
+            p, _ = code_service.export_deep_analysis_markdown(
+                deep_res, target, overwrite=overwrite
+            )
+            exported_path = str(p)
+        else:
+            raise CLIError(
+                f"Unsupported export format {fmt!r}; expected 'json' or 'markdown'.",
+                ExitCode.INVALID_USAGE,
+            )
+
+    if output.json_mode:
+        payload: dict[str, object] = {
+            "mode": "deep",
+            "advisory": True,
+            "pipeline_version": deep_res.pipeline_version,
+            "pipeline_sha256": deep_res.pipeline_sha256,
+            "is_complete": deep_res.is_complete,
+            "truncated": deep_res.truncated,
+            "modules": len(deep_res.codebase_index.modules),
+            "symbols": len(deep_res.codebase_index.symbols),
+            "routes": len(deep_res.codebase_index.routes),
+            "call_graph_edges": len(deep_res.call_graph.edges),
+            "data_flow_nodes": len(deep_res.data_flow.nodes),
+            "data_flow_edges": len(deep_res.data_flow.edges),
+            "exec_path_summaries": len(deep_res.exec_paths.summaries),
+            "exec_paths": deep_res.exec_paths.total_paths,
+            "diagnostics": list(deep_res.diagnostics),
+        }
+        if exported_path is not None:
+            payload["output_path"] = exported_path
+        output.emit_json(payload)
+    else:
+        output.heading("Advisory Deep Code Intelligence Report")
+        output.field("Pipeline Fingerprint", deep_res.pipeline_sha256)
+        output.field("Modules", len(deep_res.codebase_index.modules))
+        output.field("Symbols", len(deep_res.codebase_index.symbols))
+        output.field("Routes", len(deep_res.codebase_index.routes))
+        output.field("Call Graph Edges", len(deep_res.call_graph.edges))
+        output.field("Data-Flow Nodes / Edges", f"{len(deep_res.data_flow.nodes)} / {len(deep_res.data_flow.edges)}")
+        output.field("Execution-Path Summaries / Paths", f"{len(deep_res.exec_paths.summaries)} / {deep_res.exec_paths.total_paths}")
+        output.field("Complete", deep_res.is_complete)
+        output.field("Truncated", deep_res.truncated)
+        if deep_res.truncated:
+            output.status_line("warn", "Deep analysis was truncated by resource limits.")
+        if not deep_res.is_complete:
+            output.status_line("warn", "Deep analysis is incomplete; partial structural evidence returned.")
+        if exported_path is not None:
+            output.field("Exported Report", exported_path)
+    return int(ExitCode.OK)

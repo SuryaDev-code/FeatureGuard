@@ -6,10 +6,18 @@ from pathlib import Path
 from typing import Any
 
 from featureguard.code_intel import (
+    CallGraphLimits,
     CodeAnalysisResult,
     CodeScanError,
+    DataFlowLimits,
+    DeepCodeAnalysisResult,
+    EvidenceMappingLimits,
+    ExecutionPathLimits,
+    IndexLimits,
     ScannerLimits,
+    analyze_codebase_deep,
     analyze_codebase_with_traceability,
+    render_deep_analysis_markdown,
 )
 from featureguard.explainer import sanitize_evidence_text
 from featureguard.project import (
@@ -470,6 +478,109 @@ class CodeIntelService:
         target = self._prepare_export_target(output_path)
         service_res = self.load_analysis(project_root, analysis_name)
         markdown = self.render_analysis_markdown(service_res, project_root=project_root)
+        try:
+            write_atomic_text_file(target, markdown, overwrite=overwrite, suffix=".md")
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        return target, markdown
+
+    def analyze_source_deep(
+        self,
+        source_root: str | Path,
+        *,
+        project_root: str | Path | None = None,
+        spec_name: str | None = None,
+        save_as: str | None = None,
+        overwrite: bool = False,
+        limits: ScannerLimits | None = None,
+        index_limits: IndexLimits | None = None,
+        graph_limits: CallGraphLimits | None = None,
+        flow_limits: DataFlowLimits | None = None,
+        path_limits: ExecutionPathLimits | None = None,
+        mapping_limits: EvidenceMappingLimits | None = None,
+    ) -> DeepCodeAnalysisResult:
+        """Run M10.2–M10.6 deep static analysis (strictly advisory)."""
+        if not str(source_root).strip():
+            raise ServiceValidationError("source_root cannot be empty.")
+        spec = None
+        if spec_name is not None:
+            if project_root is None:
+                raise ServiceValidationError("project_root is required when spec_name is provided.")
+            spec = self._req_service.load_spec(project_root, spec_name)
+
+        try:
+            result = analyze_codebase_deep(
+                source_root,
+                spec=spec,
+                limits=limits,
+                index_limits=index_limits,
+                graph_limits=graph_limits,
+                flow_limits=flow_limits,
+                path_limits=path_limits,
+                mapping_limits=mapping_limits,
+            )
+        except CodeScanError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        except ValueError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        except Exception as exc:
+            raise ServiceExecutionError(f"Deep code analysis failed: {exc}") from exc
+
+        if save_as is not None:
+            if project_root is None:
+                raise ServiceValidationError("project_root is required when save_as is provided.")
+            try:
+                handle = open_project(project_root)
+                if artifact_exists(handle.root_path, ArtifactCategory.ARTIFACTS, save_as) and not overwrite:
+                    raise ServiceValidationError(
+                        f"Artifact '{save_as}' already exists. Pass overwrite=True to replace."
+                    )
+                save_artifact(
+                    handle.root_path,
+                    ArtifactCategory.ARTIFACTS,
+                    save_as,
+                    result.to_dict(),
+                    schema_version=DOMAIN_SERIALIZATION_VERSION,
+                )
+            except ProjectNotFoundError as exc:
+                raise ServiceNotFoundError(str(exc)) from exc
+            except ProjectError as exc:
+                raise ServiceValidationError(str(exc)) from exc
+
+        return result
+
+    def export_deep_analysis_json(
+        self,
+        result: DeepCodeAnalysisResult,
+        output_path: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> Path:
+        """Export a deep analysis result as a versioned, advisory JSON report."""
+        target = self._prepare_export_target(output_path)
+        payload = {
+            "featureguard_version": FEATUREGUARD_COMPAT_VERSION,
+            "schema_version": DOMAIN_SERIALIZATION_VERSION,
+            "advisory": True,
+            "authoritative_for_verdicts": False,
+            "deep_analysis": result.to_dict(),
+        }
+        try:
+            write_atomic_json_value(target, payload, overwrite=overwrite)
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        return target
+
+    def export_deep_analysis_markdown(
+        self,
+        result: DeepCodeAnalysisResult,
+        output_path: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> tuple[Path, str]:
+        """Export a deep analysis result as an advisory Markdown report."""
+        target = self._prepare_export_target(output_path)
+        markdown = render_deep_analysis_markdown(result)
         try:
             write_atomic_text_file(target, markdown, overwrite=overwrite, suffix=".md")
         except ProjectError as exc:

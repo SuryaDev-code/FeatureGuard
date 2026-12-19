@@ -315,6 +315,9 @@ class TestOrchestratorAndServiceSecrets(unittest.TestCase):
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802
+                content_length = int(self.headers.get("Content-Length", "0") or "0")
+                if content_length > 0:
+                    self.rfile.read(content_length)
                 received_auth.append(self.headers.get("Authorization", ""))
                 body = json.dumps({"id": "ord-1", "echo": secret_tok}).encode("utf-8")
                 self.send_response(201)
@@ -453,6 +456,7 @@ class TestOrchestratorAndServiceSecrets(unittest.TestCase):
                 self.assertNotIn(secret_tok, md_text)
         finally:
             server.shutdown()
+            server.server_close()
             server.server_close()
 
     def test_missing_or_empty_env_prevents_http_execution(self) -> None:
@@ -646,4 +650,5 @@ class TestM96BIntegrationSecurityAudit(unittest.TestCase):
             self.assertEqual(sorted(received_tokens), ["Bearer tok-alpha-111", "Bearer tok-beta-222"])
         finally:
             server.shutdown()
+            server.server_close()
             server.server_close()
