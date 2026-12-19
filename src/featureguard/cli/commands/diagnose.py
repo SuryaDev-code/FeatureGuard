@@ -125,7 +125,19 @@ def handle_diagnose_localize(
         output.field("Complete", report.is_complete)
         output.field("Truncated", report.truncated)
         for assess in report.assessments:
-            output.field(assess.requirement_id, f"{len(assess.candidates)} candidate(s), {len(assess.gaps)} gap(s)")
+            counts: dict[str, int] = {}
+            for gap in assess.gaps:
+                key = gap.kind.value
+                counts[key] = counts.get(key, 0) + 1
+            gap_summary = (
+                ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+                if counts
+                else "none"
+            )
+            output.field(
+                assess.requirement_id,
+                f"{len(assess.candidates)} candidate(s), {len(assess.gaps)} gap(s) [{gap_summary}]",
+            )
     return int(ExitCode.OK)
 
 

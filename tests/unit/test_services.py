@@ -272,9 +272,18 @@ def _valid_extraction_json() -> str:
 
 
 class _FakeLLMProvider:
-    def __init__(self, content: str, *, healthy: bool = True) -> None:
+    def __init__(
+        self,
+        content: str,
+        *,
+        healthy: bool = True,
+        server_reachable: bool | None = None,
+        model_available: bool | None = None,
+    ) -> None:
         self._content = content
         self._healthy = healthy
+        self._server_reachable = healthy if server_reachable is None else server_reachable
+        self._model_available = healthy if model_available is None else model_available
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         return LLMResponse(
@@ -288,8 +297,8 @@ class _FakeLLMProvider:
         return ProviderHealthResult(
             provider="fake",
             model="fake-model",
-            server_reachable=self._healthy,
-            model_available=self._healthy,
+            server_reachable=self._server_reachable,
+            model_available=self._model_available,
         )
 
 
@@ -610,6 +619,25 @@ class TestServicesUnit(unittest.TestCase):
                 provider=_FakeLLMProvider("{}", healthy=False),
             )
             self.assertFalse(unhealthy_doc.healthy)
+            unreachable_detail = next(
+                c.detail for c in unhealthy_doc.checks if c.name == "llm_provider"
+            )
+            self.assertIn("ollama serve", unreachable_detail)
+
+            missing_model_doc = doc_svc.run_doctor(
+                root,
+                provider=_FakeLLMProvider(
+                    "{}",
+                    server_reachable=True,
+                    model_available=False,
+                ),
+            )
+            self.assertFalse(missing_model_doc.healthy)
+            missing_detail = next(
+                c.detail for c in missing_model_doc.checks if c.name == "llm_provider"
+            )
+            self.assertIn("fake-model", missing_detail)
+            self.assertIn("ollama pull fake-model", missing_detail)
 
 
 if __name__ == "__main__":

@@ -130,7 +130,7 @@ class ExecutionPathLimits:
 
     max_nodes: int = 15_000
     max_edges: int = 30_000
-    max_paths_per_entry: int = 16
+    max_paths_per_entry: int = 32
     max_branch_depth: int = 12
     max_loop_iterations: int = 1
     max_interprocedural_depth: int = 4

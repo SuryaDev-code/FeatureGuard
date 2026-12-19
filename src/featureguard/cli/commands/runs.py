@@ -47,6 +47,7 @@ def handle_runs_list(
                 {
                     "run_name": item.name,
                     "run_id": rec.workflow_id,
+                    "workflow_id": rec.workflow_id,
                     "recorded_at": rec.recorded_at.isoformat(),
                     "spec_id": rec.spec_id,
                     "candidate_id": rec.candidate_id,
@@ -60,6 +61,7 @@ def handle_runs_list(
                 {
                     "run_name": item.name,
                     "run_id": None,
+                    "workflow_id": None,
                     "recorded_at": None,
                     "spec_id": None,
                     "candidate_id": None,
@@ -83,7 +85,7 @@ def handle_runs_list(
             level = "ok" if entry["verdict"] == "pass" else "warn"
             output.status_line(
                 level,
-                f"{entry['run_name']} (id={entry['run_id']}) | "
+                f"{entry['run_name']} (workflow_id={entry['workflow_id']}) | "
                 f"spec={entry['spec_id']} | candidate={entry['candidate_id']} | "
                 f"status={entry['status']} | verdict={entry['verdict'] or 'N/A'} | "
                 f"at={entry['recorded_at']}",

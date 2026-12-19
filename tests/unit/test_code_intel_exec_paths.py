@@ -226,6 +226,8 @@ class TestStudentManagementBenchmark:
 
         c_del_sum = c_rep.summary_for_symbol(c_del_sym.symbol_id)
         i_del_sum = i_rep.summary_for_symbol(i_del_sym.symbol_id)
+        assert c_rep.truncated is False
+        assert i_rep.truncated is False
         assert c_del_sum is not None
         assert i_del_sum is not None
         assert len(c_del_sum.state_mutations) >= 1

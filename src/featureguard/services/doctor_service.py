@@ -146,15 +146,34 @@ class DoctorService:
                     )
                 else:
                     healthy = False
+                    if not provider_health.server_reachable:
+                        detail = (
+                            f"provider={provider_health.provider}, "
+                            f"model={provider_health.model}, "
+                            f"reachable=False, "
+                            f"model_available={provider_health.model_available} "
+                            "(server is unreachable; start local Ollama with 'ollama serve')"
+                        )
+                    elif not provider_health.model_available:
+                        detail = (
+                            f"provider={provider_health.provider}, "
+                            f"model={provider_health.model}, "
+                            f"reachable=True, "
+                            f"model_available=False "
+                            f"(model '{provider_health.model}' is not available; run 'ollama pull {provider_health.model}')"
+                        )
+                    else:
+                        detail = (
+                            f"provider={provider_health.provider}, "
+                            f"model={provider_health.model}, "
+                            f"reachable={provider_health.server_reachable}, "
+                            f"model_available={provider_health.model_available}"
+                        )
                     checks.append(
                         DoctorCheckItem(
                             name="llm_provider",
                             status="fail",
-                            detail=(
-                                f"provider={provider_health.provider}, "
-                                f"reachable={provider_health.server_reachable}, "
-                                f"model_available={provider_health.model_available}"
-                            ),
+                            detail=detail,
                         )
                     )
             else:
