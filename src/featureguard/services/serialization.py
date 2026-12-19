@@ -1355,6 +1355,8 @@ class _RunRecordS(_Strict):
     recorded_at: StrictStr
     candidate_config_name: StrictStr | None = None
     candidate_config_fingerprint: StrictStr | None = None
+    assertion_meta_ref: StrictStr | None = None
+    assertion_meta_sha256: StrictStr | None = None
 
 
 class _CandidateConfigS(_Strict):
@@ -1752,6 +1754,12 @@ def serialize_run_record(rec: RunRecord) -> dict[str, Any]:
         out["candidate_config_name"] = rec.candidate_config_name
     if rec.candidate_config_fingerprint is not None:
         out["candidate_config_fingerprint"] = rec.candidate_config_fingerprint
+    if rec.assertion_meta_ref is not None:
+        from featureguard.coverage.assertion_meta import validate_assertion_meta_ref
+
+        out["assertion_meta_ref"] = validate_assertion_meta_ref(rec.assertion_meta_ref)
+    if rec.assertion_meta_sha256 is not None:
+        out["assertion_meta_sha256"] = rec.assertion_meta_sha256
     return out
 
 
@@ -1824,6 +1832,15 @@ def deserialize_run_record(raw: Mapping[str, Any]) -> RunRecord:
             schema_version=p.schema_version,
             candidate_config_name=p.candidate_config_name,
             candidate_config_fingerprint=p.candidate_config_fingerprint,
+            assertion_meta_ref=(
+                __import__(
+                    "featureguard.coverage.assertion_meta",
+                    fromlist=["validate_assertion_meta_ref"],
+                ).validate_assertion_meta_ref(p.assertion_meta_ref)
+                if p.assertion_meta_ref is not None
+                else None
+            ),
+            assertion_meta_sha256=p.assertion_meta_sha256,
         )
     except (ValidationError, ValueError) as exc:
         if isinstance(exc, ServiceSerializationError):

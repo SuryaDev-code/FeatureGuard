@@ -50,6 +50,7 @@ def handle_coverage_analyze(
     output.heading(f"Verification Coverage Analysis: {m.coverage_id} (Advisory Only)")
     output.field("Spec ID", m.spec_id)
     output.field("Run ID", m.run_id or "none")
+    output.field("Assertion Metadata", result.assertion_meta_status.upper())
     output.heading(f"Requirements ({len(m.requirements)})")
     for req in m.requirements:
         output.field(

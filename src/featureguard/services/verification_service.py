@@ -194,6 +194,54 @@ class VerificationService:
         except Exception as exc:
             raise ServiceExecutionError(f"Verification workflow execution failed: {exc}") from exc
 
+        target_run_name = run_name or orch_result.workflow_id
+        meta_ref: str | None = None
+        meta_sha256: str | None = None
+        meta_path: Path | None = None
+        created_new_meta = False
+        if (
+            orch_result.combined_oracle_mapping is not None
+            and orch_result.verification_report is not None
+            and orch_result.spec_id is not None
+            and orch_result.spec_hashes is not None
+        ):
+            from featureguard.coverage.assertion_meta import (
+                ASSERTION_META_SCHEMA_VERSION,
+                build_assertion_meta_sidecar,
+                serialize_assertion_meta,
+                validate_assertion_meta_ref,
+                verify_persisted_assertion_strengths,
+            )
+
+            try:
+                sidecar = build_assertion_meta_sidecar(
+                    run_id=target_run_name,
+                    workflow_id=orch_result.workflow_id,
+                    spec_id=orch_result.spec_id,
+                    spec_hashes=orch_result.spec_hashes,
+                    oracle_mapping=orch_result.combined_oracle_mapping,
+                    verification_report=orch_result.verification_report,
+                    sequence_summaries=orch_result.sequence_summaries,
+                )
+                verify_persisted_assertion_strengths(sidecar)
+                meta_payload = serialize_assertion_meta(sidecar)
+                meta_sha256 = sidecar.content_sha256()
+                # Immutable digest-addressed sidecar name: never overwrites or deletes a previous run's sidecar
+                meta_stem = f"{target_run_name}.{meta_sha256[:12]}.assertion_meta"
+                meta_ref = validate_assertion_meta_ref(f"{meta_stem}.json")
+                if not artifact_exists(handle.root_path, ArtifactCategory.RUNS, meta_stem):
+                    meta_path = save_artifact(
+                        handle.root_path,
+                        ArtifactCategory.RUNS,
+                        meta_stem,
+                        meta_payload,
+                        schema_version=ASSERTION_META_SCHEMA_VERSION,
+                        overwrite=False,
+                    )
+                    created_new_meta = True
+            except (ProjectError, ValueError) as exc:
+                raise ServiceValidationError(f"Failed to persist assertion metadata sidecar: {exc}") from exc
+
         record = RunRecord(
             workflow_id=orch_result.workflow_id,
             project_id=handle.metadata.project_id,
@@ -214,9 +262,10 @@ class VerificationService:
             candidate_config_fingerprint=(
                 cand_cfg.config_fingerprint if cand_cfg is not None else None
             ),
+            assertion_meta_ref=meta_ref,
+            assertion_meta_sha256=meta_sha256,
         )
 
-        target_run_name = run_name or record.workflow_id
         try:
             save_artifact(
                 handle.root_path,
@@ -227,6 +276,12 @@ class VerificationService:
                 overwrite=overwrite,
             )
         except ProjectError as exc:
+            # Only remove a brand-new sidecar created in this attempt; never delete a pre-existing one
+            if created_new_meta and meta_path is not None:
+                try:
+                    meta_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise ServiceValidationError(str(exc)) from exc
 
         return record
@@ -255,10 +310,14 @@ class VerificationService:
         return deserialize_run_record(payload)
 
     def list_runs(self, project_root: str | Path) -> tuple[ArtifactInfo, ...]:
-        """List persisted verification run records in a project."""
+        """List persisted verification run records in a project (excluding sidecars)."""
         try:
             handle = open_project(project_root)
-            return list_artifacts(handle.root_path, ArtifactCategory.RUNS)
+            return tuple(
+                info
+                for info in list_artifacts(handle.root_path, ArtifactCategory.RUNS)
+                if not info.name.endswith(".assertion_meta")
+            )
         except ProjectNotFoundError as exc:
             raise ServiceNotFoundError(str(exc)) from exc
         except ProjectError as exc:

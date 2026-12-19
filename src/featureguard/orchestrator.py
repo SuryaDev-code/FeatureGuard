@@ -13,6 +13,7 @@ import hashlib
 from pathlib import Path
 import re
 from types import MappingProxyType
+from typing import Any
 
 from featureguard.code_intel.config import ScannerLimits
 from featureguard.code_intel.pipeline import analyze_codebase_with_traceability
@@ -395,6 +396,8 @@ class OrchestrationResult:
     explanation_requested: bool = False
     explanation_result: ExplanationResult | None = None
     explanation: VerificationExplanation | None = None
+    combined_oracle_mapping: Any | None = None
+    sequence_summaries: tuple[Any, ...] = ()
 
 
 def _iter_bindings(
@@ -1769,6 +1772,27 @@ def run_verification_workflow(
                         )
                     )
 
+    from featureguard.coverage.assertion_meta import SequenceExecutionSummary
+
+    seq_summaries = tuple(
+        SequenceExecutionSummary(
+            sequence_id=seq.sequence_id,
+            step_ids=tuple(s.step_id for s in seq.steps),
+            observed_step_ids=(
+                tuple(o.step_id for o in traces[seq.sequence_id].observations)
+                if seq.sequence_id in traces
+                else ()
+            ),
+            aborted=(bool(traces[seq.sequence_id].aborted) if seq.sequence_id in traces else False),
+            complete=(
+                seq.sequence_id in traces
+                and not traces[seq.sequence_id].aborted
+                and len(traces[seq.sequence_id].observations) == len(seq.steps)
+            ),
+        )
+        for seq in sorted(bundle.sequences.values(), key=lambda x: x.sequence_id)
+    )
+
     return OrchestrationResult(
         workflow_id=wf_id,
         status=WorkflowStatus.COMPLETED,
@@ -1788,4 +1812,6 @@ def run_verification_workflow(
         explanation_requested=request.enable_explanation,
         explanation_result=explanation_res_out,
         explanation=explanation_out,
+        combined_oracle_mapping=bundle.combined_oracle_mapping,
+        sequence_summaries=seq_summaries,
     )

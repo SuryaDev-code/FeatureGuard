@@ -168,6 +168,7 @@ def build_coverage_matrix(
     report: VerificationReport,
     *,
     oracle_mapping: OracleMapping | None = None,
+    persisted_assertion_meta: Any | None = None,
     traces: Sequence[ExecutionTrace] | None = None,
     static_evidence_report: Any | None = None,
     planned_scenarios: Sequence[Any] | None = None,
@@ -190,6 +191,11 @@ def build_coverage_matrix(
         assertions_by_id: dict[str, OracleAssertion] = {}
     else:
         assertions_by_id = _index_assertions(oracle_mapping)
+
+    persisted_meta_by_id: dict[str, Any] = {}
+    if persisted_assertion_meta is not None:
+        for meta in getattr(persisted_assertion_meta, "assertions", ()):
+            persisted_meta_by_id[meta.assertion_id] = meta
 
     results_by_req: dict[str, RequirementVerificationResult] = {
         r.requirement_id: r for r in report.requirement_results
@@ -303,6 +309,7 @@ def build_coverage_matrix(
                     claim_has_pass = True
 
                 oracle_ast = assertions_by_id.get(ar.assertion_id)
+                persisted_meta = persisted_meta_by_id.get(ar.assertion_id)
                 if oracle_ast is not None:
                     asm = classify_assertion_strength(
                         oracle_ast,
@@ -316,8 +323,17 @@ def build_coverage_matrix(
                         mod_n += 1
                     else:
                         strong_n += 1
+                elif persisted_meta is not None:
+                    p_strength = persisted_meta.strength
+                    strengths.append(p_strength)
+                    if p_strength is AssertionStrength.WEAK:
+                        weak_n += 1
+                    elif p_strength is AssertionStrength.MODERATE:
+                        mod_n += 1
+                    else:
+                        strong_n += 1
                 else:
-                    # Without OracleAssertion definition, strength cannot be inferred
+                    # Without OracleAssertion definition or sidecar, strength cannot be inferred
                     reasons.append(f"Assertion '{ar.assertion_id}' definition unavailable; strength unknown.")
 
             strongest = (

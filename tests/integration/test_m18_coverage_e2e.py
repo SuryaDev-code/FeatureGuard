@@ -261,7 +261,8 @@ class TestM18EndToEndAudit(unittest.TestCase):
             self.assertNotIn("ki-stale", hint_ids)
             self.assertNotIn("ki-rej", hint_ids)
             # Persistence-gap warning explicitly emitted in CLI JSON output
-            self.assertTrue(any("OracleMapping" in w for w in di["warnings"]))
+            self.assertEqual(di["assertion_meta_status"], "unavailable_not_persisted")
+            self.assertTrue(any("not persisted" in w for w in di["warnings"]))
             self.assertEqual(dc["matrix"]["requirements"][0]["m4_verdict"], "pass")
 
             # Planner redundancy & advisory-only invariant

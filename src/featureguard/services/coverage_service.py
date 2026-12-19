@@ -8,13 +8,19 @@ from typing import Any
 
 from featureguard.code_intel.pipeline import analyze_codebase_deep
 from featureguard.coverage import (
+    ASSERTION_META_SCHEMA_VERSION,
+    AssertionMetadataSidecar,
+    AssertionMetaLimits,
     CoverageLimits,
     CoverageMatrix,
     SufficiencyThresholds,
     build_coverage_matrix,
+    deserialize_assertion_meta,
     identify_coverage_gaps,
     prioritize_with_advisory_knowledge,
     serialize_coverage_matrix,
+    validate_assertion_meta_ref,
+    verify_persisted_assertion_strengths,
 )
 from featureguard.knowledge import (
     ProjectMemoryStore,
@@ -22,7 +28,14 @@ from featureguard.knowledge import (
     ValidationOverlayStore,
     default_shared_knowledge_dir,
 )
-from featureguard.project import ProjectError, ProjectNotFoundError, open_project
+from featureguard.project import (
+    ArtifactCategory,
+    ProjectError,
+    ProjectNotFoundError,
+    load_artifact,
+    open_project,
+    resolve_contained_path,
+)
 from featureguard.services.errors import ServiceNotFoundError, ServiceValidationError
 from featureguard.services.requirement_service import RequirementReviewService
 from featureguard.services.verification_service import VerificationService
@@ -37,10 +50,12 @@ class CoverageAnalysisResult:
     planning: dict[str, Any] | None
     advisory_hints: tuple[dict[str, Any], ...]
     warnings: tuple[str, ...]
+    assertion_meta_status: str = "unavailable_not_persisted"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "matrix": serialize_coverage_matrix(self.matrix),
+            "assertion_meta_status": self.assertion_meta_status,
             "classified_gaps": list(self.classified_gaps),
             "planning": self.planning,
             "historical_knowledge_advisory": list(self.advisory_hints),
@@ -100,9 +115,53 @@ class CoverageService:
                 f"Run '{run_name}' does not contain a persisted M4 VerificationReport."
             )
 
-        warnings.append(
-            "OracleMapping definitions are not persisted inside RunRecord; per-assertion strength may be unavailable."
-        )
+        persisted_meta: AssertionMetadataSidecar | None = None
+        meta_status = "unavailable_not_persisted"
+        if record.assertion_meta_ref is not None:
+            try:
+                safe_ref = validate_assertion_meta_ref(record.assertion_meta_ref)
+                meta_path = resolve_contained_path(root, ArtifactCategory.RUNS, safe_ref)
+                if not meta_path.is_file():
+                    raise ValueError(f"Referenced sidecar '{safe_ref}' is missing.")
+                meta_limits = AssertionMetaLimits()
+                if meta_path.stat().st_size > meta_limits.max_json_bytes:
+                    raise ValueError(f"Sidecar '{safe_ref}' exceeds max_json_bytes.")
+                meta_stem = safe_ref[:-5] if safe_ref.endswith(".json") else safe_ref
+                payload = load_artifact(
+                    root,
+                    ArtifactCategory.RUNS,
+                    meta_stem,
+                    expected_schema_version=ASSERTION_META_SCHEMA_VERSION,
+                    max_bytes=meta_limits.max_json_bytes,
+                )
+                sidecar = deserialize_assertion_meta(payload, limits=meta_limits)
+                if (
+                    record.assertion_meta_sha256 is None
+                    or sidecar.content_sha256() != record.assertion_meta_sha256
+                ):
+                    raise ValueError("Sidecar content_sha256 does not match RunRecord.assertion_meta_sha256.")
+                if sidecar.workflow_id != record.workflow_id:
+                    raise ValueError(
+                        f"Sidecar workflow_id ({sidecar.workflow_id!r}) != RunRecord.workflow_id ({record.workflow_id!r})."
+                    )
+                if sidecar.spec_id != spec.spec_id or sidecar.spec_hashes != (
+                    spec.original_text_sha256,
+                    spec.normalized_text_sha256,
+                ):
+                    raise ValueError("Sidecar spec_id or spec_hashes do not match loaded specification.")
+                verify_persisted_assertion_strengths(sidecar)
+                persisted_meta = sidecar
+                meta_status = "loaded"
+            except (ProjectError, OSError, UnicodeDecodeError, ValueError) as exc:
+                meta_status = "rejected"
+                warnings.append(
+                    f"Assertion metadata sidecar rejected (M4 report remains readable): {exc}"
+                )
+        else:
+            warnings.append(
+                "Assertion metadata was not persisted for this run; per-assertion strength unavailable."
+            )
+
         warnings.append(
             "Raw ExecutionTrace records are not persisted separately; scenario execution uses VerificationReport.trace_sequence_ids."
         )
@@ -121,6 +180,7 @@ class CoverageService:
             spec,
             record.verification_report,
             oracle_mapping=None,
+            persisted_assertion_meta=persisted_meta,
             traces=None,
             static_evidence_report=static_report,
             planned_scenarios=None,
@@ -207,4 +267,5 @@ class CoverageService:
             planning=planning_dict,
             advisory_hints=tuple(hints_list),
             warnings=tuple(warnings),
+            assertion_meta_status=meta_status,
         )

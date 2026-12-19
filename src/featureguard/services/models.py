@@ -80,6 +80,8 @@ class RunRecord:
     schema_version: str = DOMAIN_SERIALIZATION_VERSION
     candidate_config_name: str | None = None
     candidate_config_fingerprint: str | None = None
+    assertion_meta_ref: str | None = None
+    assertion_meta_sha256: str | None = None
 
 
 @dataclass(frozen=True)
