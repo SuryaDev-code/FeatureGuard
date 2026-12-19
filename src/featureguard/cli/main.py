@@ -44,6 +44,7 @@ from featureguard.cli.commands import (
     handle_knowledge_revoke,
     handle_knowledge_search,
     handle_knowledge_show,
+    handle_knowledge_validate,
     handle_model_approve,
     handle_model_generate,
     handle_model_inspect,
@@ -68,6 +69,7 @@ from featureguard.services import (
     DiagnosticsService,
     DoctorService,
     KnowledgeService,
+    KnowledgeValidationService,
     ModelReviewService,
     ProjectService,
     ReportService,
@@ -243,6 +245,7 @@ def main(
         model_service=mod_svc,
     )
     know_svc = KnowledgeService()
+    know_val_svc = KnowledgeValidationService(knowledge_service=know_svc)
 
     try:
         if args.command == "init":
@@ -469,6 +472,8 @@ def main(
                 return handle_knowledge_revoke(args, knowledge_service=know_svc, output=output, cwd=cwd)
             if subcmd == "deprecate":
                 return handle_knowledge_deprecate(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "validate":
+                return handle_knowledge_validate(args, validation_service=know_val_svc, output=output, cwd=cwd)
             output.error(
                 "Missing knowledge subcommand. Expected 'list', 'search', 'show', 'candidates', 'promote', 'history', 'revoke', or 'deprecate'."
             )

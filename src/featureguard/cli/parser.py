@@ -1004,4 +1004,73 @@ def build_parser() -> argparse.ArgumentParser:
         k_lc.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
         k_lc.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    k_val = know_sub.add_parser("validate", help="Inspect and manage M17 validation overlays.")
+    kv_sub = k_val.add_subparsers(dest="validate_command", metavar="<validate-subcommand>")
+
+    for vcmd, vhelp in (
+        ("show", "Show persisted validation assessment."),
+        ("observations", "List recorded validation observations."),
+        ("contradictions", "Detect and list contradiction records."),
+        ("history", "Show append-only validation review history."),
+    ):
+        vp = kv_sub.add_parser(vcmd, help=vhelp)
+        vp.add_argument("knowledge_id", help="Knowledge item ID.")
+        vp.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+        vp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    kv_assess = kv_sub.add_parser("assess", help="Compute and save a deterministic confidence assessment from persisted evidence.")
+    kv_assess.add_argument("knowledge_id", help="Knowledge item ID.")
+    kv_assess.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    kv_assess.add_argument("--stale", dest="is_stale", action="store_true")
+    kv_assess.add_argument("--incompatible", dest="is_incompatible", action="store_true")
+    kv_assess.add_argument("--revalidation-suggested", dest="revalidation_suggested", action="store_true")
+    kv_assess.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    for vcmd, vhelp in (
+        ("resolve", "Resolve a contradiction record."),
+        ("reopen", "Reopen a previously resolved contradiction record."),
+    ):
+        vp = kv_sub.add_parser(vcmd, help=vhelp)
+        vp.add_argument("contradiction_id", help="Contradiction record ID.")
+        vp.add_argument("--knowledge-id", dest="knowledge_id", required=True, help="Knowledge item ID.")
+        vp.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+        vp.add_argument("--reviewer", required=True, help="Reviewer identifier (audit metadata).")
+        vp.add_argument("--reason", required=True, help="Resolution/reopen reason.")
+        vp.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
+        vp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    kv_fresh = kv_sub.add_parser("freshness", help="Evaluate freshness and applicability (read-only).")
+    kv_fresh.add_argument("knowledge_id", help="Knowledge item ID.")
+    kv_fresh.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    kv_fresh.add_argument("--framework", default=None)
+    kv_fresh.add_argument("--framework-version", dest="framework_version", default=None)
+    kv_fresh.add_argument("--python-minor", dest="python_minor", default=None)
+    kv_fresh.add_argument("--api-tag", dest="api_tag", default=None)
+    kv_fresh.add_argument("--config-tags", dest="config_tags", default=None)
+    kv_fresh.add_argument("--superseded-by", dest="superseded_by", default=None)
+    kv_fresh.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    kv_rev = kv_sub.add_parser("review", help="Record an explicit human validation review decision.")
+    kv_rev.add_argument("knowledge_id", help="Knowledge item ID.")
+    kv_rev.add_argument(
+        "--action",
+        required=True,
+        choices=[
+            "validate",
+            "reject",
+            "resolve_contradiction",
+            "confirm_contradiction",
+            "mark_context_dependent",
+            "mark_stale",
+            "request_revalidation",
+            "restore",
+        ],
+    )
+    kv_rev.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    kv_rev.add_argument("--reviewer", required=True, help="Reviewer identifier (audit metadata).")
+    kv_rev.add_argument("--reason", required=True, help="Review rationale.")
+    kv_rev.add_argument("--sha256", dest="content_sha256", default=None, help="Optional expected content_sha256.")
+    kv_rev.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
+    kv_rev.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     return parser

@@ -502,7 +502,14 @@ class DiagnosticsService:
         Never modifies M4 verdicts, FailureCase records, or DiagnosticWorkflow evidence.
         Fails safely and honestly if knowledge storage is unavailable or corrupted.
         """
-        from featureguard.knowledge import RetrievalQuery
+        from featureguard.knowledge import (
+            ProjectMemoryStore,
+            RetrievalQuery,
+            SharedKnowledgeStore,
+            ValidationOverlayStore,
+            default_shared_knowledge_dir,
+            retrieve_with_validation,
+        )
         from featureguard.services.knowledge_service import KnowledgeService
 
         try:
@@ -518,31 +525,75 @@ class DiagnosticsService:
                 framework_tags=framework_tags,
                 limit=limit,
             )
-            res = svc.search(query, scope="both", project_root=project_root)
+            # If caller supplied a custom/mock service (e.g., failure-injection test), delegate to it
+            if knowledge_service is not None:
+                res = svc.search(query, scope="both", project_root=project_root)
 
-            def _fmt(hit: Any) -> dict[str, Any]:
-                item = hit.item
+                def _fmt_basic(hit: Any) -> dict[str, Any]:
+                    item = hit.item
+                    return {
+                        "knowledge_id": item.knowledge_id,
+                        "scope": item.scope.value,
+                        "category": item.category.value,
+                        "title": item.title,
+                        "confidence": item.confidence.value,
+                        "validation_status": item.validation_status.value,
+                        "score": hit.score,
+                        "reasons": list(hit.reasons),
+                        "recommended_checks": list(item.recommended_checks),
+                        "hypothesis_only": True,
+                        "label": HISTORICAL_KNOWLEDGE_LABEL,
+                    }
+
+                return {
+                    "status": "ok",
+                    "label": HISTORICAL_KNOWLEDGE_LABEL,
+                    "project_local": [_fmt_basic(h) for h in res.project_local],
+                    "shared": [_fmt_basic(h) for h in res.shared],
+                    "skipped_corrupt_count": res.skipped_corrupt_count,
+                    "warnings": list(res.warnings),
+                }
+
+            handle = open_project(project_root)
+            p_store = ProjectMemoryStore(handle.root_path)
+            s_store = SharedKnowledgeStore(default_shared_knowledge_dir())
+            vres = retrieve_with_validation(
+                query,
+                project_store=p_store,
+                expected_project_id=handle.metadata.project_id,
+                shared_store=s_store,
+                project_overlay=ValidationOverlayStore(p_store.base_dir),
+                shared_overlay=ValidationOverlayStore(s_store.base_dir),
+            )
+
+            def _fmt_val(vh: Any) -> dict[str, Any]:
+                item = vh.hit.item
                 return {
                     "knowledge_id": item.knowledge_id,
                     "scope": item.scope.value,
                     "category": item.category.value,
                     "title": item.title,
-                    "confidence": item.confidence.value,
+                    "confidence": vh.calibrated_confidence or item.confidence.value,
                     "validation_status": item.validation_status.value,
-                    "score": hit.score,
-                    "reasons": list(hit.reasons),
+                    "reliability_state": vh.reliability_state,
+                    "applicability_status": vh.applicability_status,
+                    "freshness_status": vh.freshness_status,
+                    "revalidation_recommended": vh.revalidation_recommended,
+                    "score": vh.hit.score,
+                    "reasons": list(vh.hit.reasons),
                     "recommended_checks": list(item.recommended_checks),
+                    "warnings": list(vh.warnings),
                     "hypothesis_only": True,
-                    "label": HISTORICAL_KNOWLEDGE_LABEL,
+                    "label": vh.display_label,
                 }
 
             return {
                 "status": "ok",
                 "label": HISTORICAL_KNOWLEDGE_LABEL,
-                "project_local": [_fmt(h) for h in res.project_local],
-                "shared": [_fmt(h) for h in res.shared],
-                "skipped_corrupt_count": res.skipped_corrupt_count,
-                "warnings": list(res.warnings),
+                "project_local": [_fmt_val(h) for h in vres.project_local],
+                "shared": [_fmt_val(h) for h in vres.shared],
+                "skipped_corrupt_count": vres.skipped_corrupt_count,
+                "warnings": list(vres.warnings),
             }
         except Exception as exc:
             return {

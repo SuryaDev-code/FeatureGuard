@@ -10,14 +10,17 @@ from featureguard.cli.errors import CLIError, ExitCode
 from featureguard.cli.output import OutputWriter
 from featureguard.knowledge import (
     RETRIEVED_KNOWLEDGE_LABEL,
+    CurrentEnvironmentContext,
     KnowledgeCategory,
     KnowledgeConfidence,
     MemoryScope,
     PromotionApproval,
     RetrievalQuery,
+    ReviewActionKind,
     serialize_knowledge_item,
 )
 from featureguard.services.knowledge_service import KnowledgeService
+from featureguard.services.knowledge_validation_service import KnowledgeValidationService
 
 
 def _parse_scope(raw: str) -> MemoryScope:
@@ -288,3 +291,166 @@ def handle_knowledge_deprecate(
     else:
         output.field(updated.knowledge_id, f"deprecated (revision {updated.revision})")
     return int(ExitCode.OK)
+
+
+def handle_knowledge_validate(
+    args: argparse.Namespace,
+    *,
+    validation_service: KnowledgeValidationService,
+    output: OutputWriter,
+    cwd: Path | None = None,
+) -> int:
+    subcmd = getattr(args, "validate_command", None)
+    scope = _parse_scope(getattr(args, "scope", "project"))
+    proj = _proj_path(args, cwd, required=(scope is MemoryScope.PROJECT_LOCAL))
+
+    if subcmd == "show":
+        assess = validation_service.show_assessment(args.knowledge_id, scope=scope, project_root=proj)
+        if output.json_mode:
+            output.emit_json(assess.to_dict())
+        else:
+            output.heading(f"Validation Assessment: {assess.knowledge_id}")
+            output.field("Reliability State", assess.reliability_state.value)
+            output.field("Calibrated Confidence", assess.confidence_breakdown.calibrated_confidence.value)
+            output.field("Independent Support", assess.confidence_breakdown.independent_supporting_runs)
+            output.field("Distinct Origins", assess.confidence_breakdown.distinct_project_origins)
+            output.field("Disputed", assess.confidence_breakdown.is_disputed)
+            output.field("Stale", assess.confidence_breakdown.is_stale)
+        return int(ExitCode.OK)
+
+    if subcmd == "assess":
+        assess = validation_service.assess(
+            args.knowledge_id,
+            scope=scope,
+            project_root=proj,
+            is_stale=bool(getattr(args, "is_stale", False)),
+            is_incompatible=bool(getattr(args, "is_incompatible", False)),
+            revalidation_suggested=bool(getattr(args, "revalidation_suggested", False)),
+        )
+        if output.json_mode:
+            output.emit_json(assess.to_dict())
+        else:
+            output.heading(f"Assessment Saved: {assess.knowledge_id}")
+            output.field("Assessment ID", assess.assessment_id)
+            output.field("Reliability State", assess.reliability_state.value)
+            output.field("Confidence", assess.confidence_breakdown.calibrated_confidence.value)
+        return int(ExitCode.OK)
+
+    if subcmd == "observations":
+        obs = validation_service.list_observations(args.knowledge_id, scope=scope, project_root=proj)
+        if output.json_mode:
+            output.emit_json({"knowledge_id": args.knowledge_id, "observations": [o.to_dict() for o in obs]})
+        else:
+            output.heading(f"Validation Observations: {args.knowledge_id} ({len(obs)})")
+            for o in obs:
+                output.field(o.observation_id, f"[{o.source_kind.value} | {o.outcome.value}] {o.summary}")
+        return int(ExitCode.OK)
+
+    if subcmd == "contradictions":
+        ctrs = validation_service.detect_and_list_contradictions(args.knowledge_id, scope=scope, project_root=proj)
+        if output.json_mode:
+            output.emit_json({"knowledge_id": args.knowledge_id, "contradictions": [c.to_dict() for c in ctrs]})
+        else:
+            output.heading(f"Contradictions: {args.knowledge_id} ({len(ctrs)})")
+            for c in ctrs:
+                output.field(c.contradiction_id, f"[{c.kind.value} | resolved={c.resolved}] {c.explanation}")
+        return int(ExitCode.OK)
+
+    if subcmd in {"resolve", "reopen"}:
+        if not getattr(args, "confirm", False):
+            raise CLIError(
+                f"Contradiction {subcmd} requires explicit --confirm.",
+                ExitCode.INVALID_USAGE,
+            )
+        if subcmd == "resolve":
+            rec = validation_service.resolve_contradiction(
+                args.contradiction_id,
+                knowledge_id=args.knowledge_id,
+                scope=scope,
+                reviewer_id=args.reviewer,
+                reason=args.reason,
+                project_root=proj,
+            )
+        else:
+            rec = validation_service.reopen_contradiction(
+                args.contradiction_id,
+                knowledge_id=args.knowledge_id,
+                scope=scope,
+                reviewer_id=args.reviewer,
+                reason=args.reason,
+                project_root=proj,
+            )
+        if output.json_mode:
+            output.emit_json(rec.to_dict())
+        else:
+            output.field(rec.contradiction_id, f"resolved={rec.resolved} ({rec.resolution_note})")
+        return int(ExitCode.OK)
+
+    if subcmd == "freshness":
+        cfg_tags = tuple(t.strip() for t in (args.config_tags or "").split(",") if t.strip())
+        cur = CurrentEnvironmentContext(
+            framework=args.framework,
+            framework_version=args.framework_version,
+            python_minor=args.python_minor,
+            api_behavior_tag=args.api_tag,
+            config_tags=cfg_tags,
+        )
+        res = validation_service.evaluate_freshness(
+            args.knowledge_id,
+            cur,
+            scope=scope,
+            project_root=proj,
+            superseded_by_id=args.superseded_by,
+        )
+        if output.json_mode:
+            output.emit_json(
+                {
+                    "knowledge_id": res.knowledge_id,
+                    "applicability_status": res.applicability_status.value,
+                    "freshness_status": res.freshness_status.value,
+                    "matched_fields": list(res.matched_fields),
+                    "mismatched_fields": list(res.mismatched_fields),
+                    "unknown_fields": list(res.unknown_fields),
+                    "revalidation_recommended": res.revalidation_recommended,
+                    "explanation": list(res.explanation),
+                }
+            )
+        else:
+            output.heading(f"Freshness & Applicability: {res.knowledge_id}")
+            output.field("Applicability", res.applicability_status.value)
+            output.field("Freshness", res.freshness_status.value)
+            output.field("Revalidation Recommended", res.revalidation_recommended)
+        return int(ExitCode.OK)
+
+    if subcmd == "review":
+        if not getattr(args, "confirm", False):
+            raise CLIError("Human validation review requires explicit --confirm.", ExitCode.INVALID_USAGE)
+        dec = validation_service.record_review(
+            args.knowledge_id,
+            action=ReviewActionKind(args.action),
+            scope=scope,
+            reviewer_id=args.reviewer,
+            reason=args.reason,
+            project_root=proj,
+            content_sha256=getattr(args, "content_sha256", None),
+        )
+        if output.json_mode:
+            output.emit_json(dec.to_dict())
+        else:
+            output.field(dec.review_id, f"{dec.action.value}: {dec.previous_state.value} -> {dec.new_state.value}")
+        return int(ExitCode.OK)
+
+    if subcmd == "history":
+        revs = validation_service.history(args.knowledge_id, scope=scope, project_root=proj)
+        if output.json_mode:
+            output.emit_json({"knowledge_id": args.knowledge_id, "reviews": [r.to_dict() for r in revs]})
+        else:
+            output.heading(f"Validation Review History: {args.knowledge_id} ({len(revs)})")
+            for r in revs:
+                output.field(r.review_id, f"{r.action.value} by {r.reviewer_id}: {r.previous_state.value} -> {r.new_state.value}")
+        return int(ExitCode.OK)
+
+    raise CLIError(
+        "Missing validate subcommand. Expected 'show', 'assess', 'observations', 'contradictions', 'resolve', 'reopen', 'freshness', 'review', or 'history'.",
+        ExitCode.INVALID_USAGE,
+    )

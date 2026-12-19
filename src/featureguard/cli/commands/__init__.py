@@ -48,6 +48,7 @@ from featureguard.cli.commands.knowledge import (
     handle_knowledge_revoke,
     handle_knowledge_search,
     handle_knowledge_show,
+    handle_knowledge_validate,
 )
 from featureguard.cli.commands.model import (
     handle_model_approve,
@@ -107,6 +108,7 @@ __all__ = [
     "handle_knowledge_revoke",
     "handle_knowledge_search",
     "handle_knowledge_show",
+    "handle_knowledge_validate",
     "handle_model_approve",
     "handle_model_generate",
     "handle_model_inspect",

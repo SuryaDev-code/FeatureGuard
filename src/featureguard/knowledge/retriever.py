@@ -425,3 +425,213 @@ def retrieve_knowledge(
         truncated=truncated,
         warnings=tuple(warnings),
     )
+
+
+@dataclass(frozen=True)
+class ValidationAwareHit:
+    """Advisory M16 retrieval hit enriched with read-only M17 overlay metadata."""
+
+    hit: RetrievedKnowledge
+    reliability_state: str | None
+    calibrated_confidence: str | None
+    applicability_status: str | None
+    freshness_status: str | None
+    unresolved_contradiction_ids: tuple[str, ...]
+    revalidation_recommended: bool
+    warnings: tuple[str, ...]
+    display_label: str
+
+
+@dataclass(frozen=True)
+class ValidationAwareRetrievalResult:
+    """Scope-separated validation-aware retrieval output."""
+
+    project_local: tuple[ValidationAwareHit, ...] = ()
+    shared: tuple[ValidationAwareHit, ...] = ()
+    skipped_corrupt_count: int = 0
+    truncated: bool = False
+    warnings: tuple[str, ...] = ()
+
+
+def _enrich_hit(
+    hit: RetrievedKnowledge,
+    overlay: object | None,
+    current_context: object | None,
+    *,
+    include_disputed: bool,
+    include_stale: bool,
+) -> ValidationAwareHit | None:
+    """Annotate one hit from M17 overlay without mutating M16 records."""
+    from featureguard.knowledge.freshness import (
+        ApplicabilityStatus,
+        CurrentEnvironmentContext,
+        evaluate_freshness_and_applicability,
+    )
+    from featureguard.knowledge.validation_models import (
+        ApplicabilityContext,
+        ContradictionKind,
+        ReliabilityState,
+    )
+    from featureguard.knowledge.validation_storage import ValidationOverlayStore
+
+    item = hit.item
+    warns: list[str] = []
+
+    if overlay is None or not isinstance(overlay, ValidationOverlayStore):
+        return ValidationAwareHit(
+            hit=hit,
+            reliability_state=None,
+            calibrated_confidence=None,
+            applicability_status=None,
+            freshness_status=None,
+            unresolved_contradiction_ids=(),
+            revalidation_recommended=False,
+            warnings=("Validation overlay unavailable; showing M16 advisory hit without M17 reliability state.",),
+            display_label="HISTORICAL KNOWLEDGE — VALIDATION UNAVAILABLE — NOT CURRENT PROJECT EVIDENCE",
+        )
+
+    rel_state: str | None = None
+    cal_conf: str | None = None
+    app_status: str | None = None
+    fresh_status: str | None = None
+    reval = False
+    unresolved_ctrs: tuple[str, ...] = ()
+
+    try:
+        assess = overlay.load_assessment(item.knowledge_id)
+        rel_state = assess.reliability_state.value
+        cal_conf = assess.confidence_breakdown.calibrated_confidence.value
+        reval = bool(assess.revalidation_suggested)
+    except FileNotFoundError:
+        rel_state = ReliabilityState.UNVALIDATED.value
+        warns.append("No M17 validation assessment recorded; item is unvalidated.")
+    except KnowledgeStorageError as exc:
+        warns.append(f"Corrupt validation assessment skipped: {exc}")
+
+    try:
+        obs = overlay.list_observations(item.knowledge_id)
+        ctrs = overlay.list_contradictions(item.knowledge_id)
+        unresolved_ctrs = tuple(
+            sorted(
+                c.contradiction_id
+                for c in ctrs
+                if not c.resolved and c.kind is ContradictionKind.GENUINE_CONTRADICTION
+            )
+        )
+        if unresolved_ctrs and rel_state != ReliabilityState.REJECTED.value:
+            rel_state = ReliabilityState.DISPUTED.value
+            reval = True
+        if isinstance(current_context, CurrentEnvironmentContext):
+            hist_ctx = (
+                obs[-1].context
+                if obs
+                else ApplicabilityContext(framework=item.framework_tags[0] if item.framework_tags else "unknown")
+            )
+            fres = evaluate_freshness_and_applicability(
+                item,
+                hist_ctx,
+                current_context,
+                observations=obs,
+                contradictions=ctrs,
+            )
+            app_status = fres.applicability_status.value
+            fresh_status = fres.freshness_status.value
+            if fres.revalidation_recommended:
+                reval = True
+            if fres.applicability_status is ApplicabilityStatus.INCOMPATIBLE:
+                warns.append("Confirmed incompatible with current environment context.")
+    except KnowledgeStorageError as exc:
+        warns.append(f"Validation overlay read warning: {exc}")
+
+    # Eligibility filtering
+    if rel_state == ReliabilityState.REJECTED.value:
+        return None
+    if rel_state == ReliabilityState.DISPUTED.value and not include_disputed:
+        return None
+    if (rel_state == ReliabilityState.STALE.value or fresh_status == "stale") and not include_stale:
+        return None
+
+    # Clear unmistakable display label
+    if rel_state == ReliabilityState.DISPUTED.value:
+        label = "HISTORICAL KNOWLEDGE — DISPUTED — REVALIDATION REQUIRED"
+        warns.append("Disputed: unresolved genuine contradiction(s) exist.")
+    elif app_status == "incompatible":
+        label = "HISTORICAL KNOWLEDGE — INCOMPATIBLE — NOT APPLICABLE"
+        warns.append("Incompatible: environment/version mismatch with historical observation.")
+    elif rel_state == ReliabilityState.STALE.value or fresh_status == "stale":
+        label = "HISTORICAL KNOWLEDGE — STALE — REVALIDATION REQUIRED"
+        warns.append("Stale: applicability/version changed or revalidation required.")
+    elif rel_state == ReliabilityState.VALIDATED.value and app_status == "applicable":
+        label = "HISTORICAL KNOWLEDGE — VALIDATED — APPLICABLE — NOT CURRENT PROJECT EVIDENCE"
+    elif rel_state == ReliabilityState.VALIDATED.value:
+        label = "HISTORICAL KNOWLEDGE — VALIDATED — NOT CURRENT PROJECT EVIDENCE"
+    elif rel_state == ReliabilityState.UNVALIDATED.value or rel_state == ReliabilityState.OBSERVED.value:
+        label = "HISTORICAL KNOWLEDGE — UNVALIDATED — NOT CURRENT PROJECT EVIDENCE"
+    else:
+        label = "HISTORICAL KNOWLEDGE — VALIDATION UNAVAILABLE — NOT CURRENT PROJECT EVIDENCE"
+
+    return ValidationAwareHit(
+        hit=hit,
+        reliability_state=rel_state,
+        calibrated_confidence=cal_conf,
+        applicability_status=app_status,
+        freshness_status=fresh_status,
+        unresolved_contradiction_ids=unresolved_ctrs,
+        revalidation_recommended=reval,
+        warnings=tuple(warns),
+        display_label=label,
+    )
+
+
+def retrieve_with_validation(
+    query: RetrievalQuery | None = None,
+    *,
+    project_store: ProjectMemoryStore | None = None,
+    expected_project_id: str | None = None,
+    shared_store: SharedKnowledgeStore | None = None,
+    project_overlay: object | None = None,
+    shared_overlay: object | None = None,
+    current_context: object | None = None,
+    include_disputed: bool = False,
+    include_stale: bool = False,
+    limits: KnowledgeLimits | None = None,
+) -> ValidationAwareRetrievalResult:
+    """Backward-compatible M16 retrieval enriched with read-only M17 validation overlays."""
+    base = retrieve_knowledge(
+        query,
+        project_store=project_store,
+        expected_project_id=expected_project_id,
+        shared_store=shared_store,
+        limits=limits,
+    )
+    local_enriched: list[ValidationAwareHit] = []
+    for hit in base.project_local:
+        enriched = _enrich_hit(
+            hit,
+            project_overlay,
+            current_context,
+            include_disputed=include_disputed,
+            include_stale=include_stale,
+        )
+        if enriched is not None:
+            local_enriched.append(enriched)
+
+    shared_enriched: list[ValidationAwareHit] = []
+    for hit in base.shared:
+        enriched = _enrich_hit(
+            hit,
+            shared_overlay,
+            current_context,
+            include_disputed=include_disputed,
+            include_stale=include_stale,
+        )
+        if enriched is not None:
+            shared_enriched.append(enriched)
+
+    return ValidationAwareRetrievalResult(
+        project_local=tuple(local_enriched),
+        shared=tuple(shared_enriched),
+        skipped_corrupt_count=base.skipped_corrupt_count,
+        truncated=base.truncated,
+        warnings=base.warnings,
+    )

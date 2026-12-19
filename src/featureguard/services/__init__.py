@@ -74,6 +74,7 @@ __all__ = [
     "DoctorReport",
     "DoctorService",
     "KnowledgeService",
+    "KnowledgeValidationService",
     "ModelReviewService",
     "ProjectService",
     "ReportService",
@@ -122,4 +123,8 @@ def __getattr__(name: str):
         from featureguard.services.knowledge_service import KnowledgeService
 
         return KnowledgeService
+    if name == "KnowledgeValidationService":
+        from featureguard.services.knowledge_validation_service import KnowledgeValidationService
+
+        return KnowledgeValidationService
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
