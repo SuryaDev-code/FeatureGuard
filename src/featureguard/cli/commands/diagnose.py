@@ -157,6 +157,15 @@ def handle_diagnose_workflow(
         spec_name=getattr(args, "spec_name", None),
         overwrite=bool(getattr(args, "overwrite", False)),
     )
+    advisory = None
+    if getattr(args, "use_memory", False):
+        q_text = " ".join(f"{s.title} {s.instruction}" for s in wf.steps[:8])
+        advisory = diagnostics_service.retrieve_advisory_hints(
+            project_path,
+            args.failure_case_id,
+            query_text=q_text,
+        )
+
     if getattr(args, "output_path", None):
         fmt = (getattr(args, "report_format", None) or "markdown").lower()
         target = _resolve_cli_path(args.output_path, cwd)
@@ -169,9 +178,23 @@ def handle_diagnose_workflow(
                 wf, target, overwrite=bool(getattr(args, "overwrite", False))
             )
     if output.json_mode:
-        output.emit_json(serialize_diagnostic_workflow(wf))
+        payload = serialize_diagnostic_workflow(wf)
+        if advisory is not None:
+            payload["historical_knowledge_advisory"] = advisory
+        output.emit_json(payload)
     else:
         output.line(render_diagnostic_workflow_markdown(wf))
+        if advisory is not None:
+            output.heading(advisory["label"])
+            output.field("Retrieval Status", advisory["status"])
+            for scope_key in ("project_local", "shared"):
+                for h in advisory[scope_key]:
+                    output.field(
+                        f"{h['scope']}:{h['knowledge_id']}",
+                        f"[hypothesis | {h['confidence']} | score={h['score']}] {h['title']}",
+                    )
+            for warn in advisory["warnings"]:
+                output.status_line("warn", warn)
     return int(ExitCode.OK)
 
 

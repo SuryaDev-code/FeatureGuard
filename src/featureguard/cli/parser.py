@@ -919,6 +919,12 @@ def build_parser() -> argparse.ArgumentParser:
     d_wf.add_argument("--out", dest="output_path", default=None, help="Optional output file path.")
     d_wf.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
     d_wf.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+    d_wf.add_argument(
+        "--use-memory",
+        dest="use_memory",
+        action="store_true",
+        help="Include optional M16 historical knowledge hints (strictly advisory; never evidence).",
+    )
 
     d_prep = diag_sub.add_parser("prepare-reproduction", help="Prepare a fingerprinted reproduction request (no execution).")
     d_prep.add_argument("failure_case_id", help="Persisted FailureCase ID.")
@@ -934,5 +940,68 @@ def build_parser() -> argparse.ArgumentParser:
     d_cmp.add_argument("new_run_name", help="New saved run name.")
     d_cmp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
     d_cmp.add_argument("--overwrite", action="store_true", help=_OVERWRITE_HELP)
+
+    # featureguard knowledge {list, search, show, candidates, promote, history, revoke, deprecate}
+    know_parser = subparsers.add_parser(
+        "knowledge",
+        formatter_class=_RAW_HELP,
+        help="Inspect, search, promote, and manage advisory knowledge (M16).",
+        description=(
+            "Advisory Experience & Knowledge Engine commands.\n"
+            "Retrieved knowledge is NEVER current project evidence and never alters M4 verdicts."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard knowledge list --scope project\n"
+            "  featureguard knowledge search \"DELETE\" --scope both --framework fastapi\n"
+            "  featureguard knowledge candidates\n"
+            "  featureguard knowledge promote <id> --sha256 <hash> --approved-by alice --reason \"Reusable\" --confirm"
+        ),
+    )
+    know_sub = know_parser.add_subparsers(dest="knowledge_command", metavar="<subcommand>")
+
+    k_list = know_sub.add_parser("list", help="List project-local or shared knowledge items.")
+    k_list.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    k_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    k_search = know_sub.add_parser("search", help="Deterministically search advisory knowledge.")
+    k_search.add_argument("query_text", nargs="?", default="", help="Optional keyword/phrase query.")
+    k_search.add_argument("--scope", default="both", choices=["project", "shared", "both"], help="Search scope.")
+    k_search.add_argument("--framework", default=None, help="Comma-separated framework filter tags.")
+    k_search.add_argument("--category", default=None, help="Optional KnowledgeCategory filter.")
+    k_search.add_argument("--min-confidence", dest="min_confidence", default=None, choices=["low", "medium", "high"], help="Minimum confidence filter.")
+    k_search.add_argument("--limit", type=int, default=None, help="Maximum results per scope.")
+    k_search.add_argument("--include-related", dest="include_related", action="store_true", help="Include lightweight related IDs.")
+    k_search.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    k_show = know_sub.add_parser("show", help="Show a single knowledge item and provenance.")
+    k_show.add_argument("knowledge_id", help="Knowledge item ID.")
+    k_show.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    k_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    k_cand = know_sub.add_parser("candidates", help="List project-local items eligible for promotion.")
+    k_cand.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    k_prom = know_sub.add_parser("promote", help="Promote an approved, sanitized local item to shared storage.")
+    k_prom.add_argument("knowledge_id", help="Project-local knowledge item ID.")
+    k_prom.add_argument("--sha256", dest="content_sha256", required=True, help="Exact content_sha256 being approved.")
+    k_prom.add_argument("--approved-by", dest="approved_by", required=True, help="Reviewer identifier.")
+    k_prom.add_argument("--reason", required=True, help="Reason for shared promotion.")
+    k_prom.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
+    k_prom.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    k_hist = know_sub.add_parser("history", help="Show append-only revision history.")
+    k_hist.add_argument("knowledge_id", help="Knowledge item ID.")
+    k_hist.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+    k_hist.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    for cmd_name, cmd_help in (("revoke", "Reversibly revoke a knowledge item."), ("deprecate", "Reversibly deprecate a knowledge item.")):
+        k_lc = know_sub.add_parser(cmd_name, help=cmd_help)
+        k_lc.add_argument("knowledge_id", help="Knowledge item ID.")
+        k_lc.add_argument("--scope", default="project", choices=["project", "shared"], help="Knowledge scope.")
+        k_lc.add_argument("--actor", required=True, help="Actor identifier.")
+        k_lc.add_argument("--reason", required=True, help="Reason for lifecycle change.")
+        k_lc.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
+        k_lc.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
     return parser

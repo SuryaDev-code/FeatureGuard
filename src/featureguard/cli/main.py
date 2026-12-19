@@ -36,6 +36,14 @@ from featureguard.cli.commands import (
     handle_diagnose_workflow,
     handle_doctor,
     handle_init,
+    handle_knowledge_candidates,
+    handle_knowledge_deprecate,
+    handle_knowledge_history,
+    handle_knowledge_list,
+    handle_knowledge_promote,
+    handle_knowledge_revoke,
+    handle_knowledge_search,
+    handle_knowledge_show,
     handle_model_approve,
     handle_model_generate,
     handle_model_inspect,
@@ -59,6 +67,7 @@ from featureguard.services import (
     CodeIntelService,
     DiagnosticsService,
     DoctorService,
+    KnowledgeService,
     ModelReviewService,
     ProjectService,
     ReportService,
@@ -233,6 +242,7 @@ def main(
         candidate_service=cand_svc,
         model_service=mod_svc,
     )
+    know_svc = KnowledgeService()
 
     try:
         if args.command == "init":
@@ -439,6 +449,28 @@ def main(
                 return handle_diagnose_compare(args, diagnostics_service=diag_svc, output=output, cwd=cwd)
             output.error(
                 "Missing diagnose subcommand. Expected 'capture', 'list', 'show', 'localize', 'workflow', 'prepare-reproduction', or 'compare'."
+            )
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "knowledge":
+            subcmd = getattr(args, "knowledge_command", None)
+            if subcmd == "list":
+                return handle_knowledge_list(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "search":
+                return handle_knowledge_search(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "show":
+                return handle_knowledge_show(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "candidates":
+                return handle_knowledge_candidates(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "promote":
+                return handle_knowledge_promote(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "history":
+                return handle_knowledge_history(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "revoke":
+                return handle_knowledge_revoke(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            if subcmd == "deprecate":
+                return handle_knowledge_deprecate(args, knowledge_service=know_svc, output=output, cwd=cwd)
+            output.error(
+                "Missing knowledge subcommand. Expected 'list', 'search', 'show', 'candidates', 'promote', 'history', 'revoke', or 'deprecate'."
             )
             return int(ExitCode.INVALID_USAGE)
 

@@ -49,6 +49,9 @@ from featureguard.services.serialization import serialize_action_bindings
 from featureguard.services.verification_service import VerificationService
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+HISTORICAL_KNOWLEDGE_LABEL = (
+    "HISTORICAL KNOWLEDGE — ADVISORY ONLY — NOT CURRENT PROJECT EVIDENCE"
+)
 _DIAG_SUBDIRS = {
     "failures": "failures",
     "localizations": "localizations",
@@ -483,3 +486,70 @@ class DiagnosticsService:
         except ProjectError as exc:
             raise ServiceValidationError(str(exc)) from exc
         return target, markdown
+
+    def retrieve_advisory_hints(
+        self,
+        project_root: str | Path,
+        failure_case_id: str,
+        *,
+        query_text: str | None = None,
+        framework_tags: tuple[str, ...] = (),
+        knowledge_service: Any | None = None,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        """Optionally retrieve strictly advisory M16 historical hints for M11 workflows.
+
+        Never modifies M4 verdicts, FailureCase records, or DiagnosticWorkflow evidence.
+        Fails safely and honestly if knowledge storage is unavailable or corrupted.
+        """
+        from featureguard.knowledge import RetrievalQuery
+        from featureguard.services.knowledge_service import KnowledgeService
+
+        try:
+            case = self.load_failure_case(project_root, failure_case_id)
+            effective_text = (
+                query_text
+                if query_text is not None
+                else " ".join(case.failed_requirement_ids)
+            )
+            svc = knowledge_service or KnowledgeService()
+            query = RetrievalQuery(
+                text=effective_text,
+                framework_tags=framework_tags,
+                limit=limit,
+            )
+            res = svc.search(query, scope="both", project_root=project_root)
+
+            def _fmt(hit: Any) -> dict[str, Any]:
+                item = hit.item
+                return {
+                    "knowledge_id": item.knowledge_id,
+                    "scope": item.scope.value,
+                    "category": item.category.value,
+                    "title": item.title,
+                    "confidence": item.confidence.value,
+                    "validation_status": item.validation_status.value,
+                    "score": hit.score,
+                    "reasons": list(hit.reasons),
+                    "recommended_checks": list(item.recommended_checks),
+                    "hypothesis_only": True,
+                    "label": HISTORICAL_KNOWLEDGE_LABEL,
+                }
+
+            return {
+                "status": "ok",
+                "label": HISTORICAL_KNOWLEDGE_LABEL,
+                "project_local": [_fmt(h) for h in res.project_local],
+                "shared": [_fmt(h) for h in res.shared],
+                "skipped_corrupt_count": res.skipped_corrupt_count,
+                "warnings": list(res.warnings),
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "label": HISTORICAL_KNOWLEDGE_LABEL,
+                "project_local": [],
+                "shared": [],
+                "skipped_corrupt_count": 0,
+                "warnings": [f"Advisory knowledge retrieval failed: {type(exc).__name__}: {exc}"],
+            }

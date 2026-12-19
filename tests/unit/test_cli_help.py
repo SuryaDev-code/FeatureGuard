@@ -52,6 +52,7 @@ class CLIHelpTests(unittest.TestCase):
                 "code",
                 "candidate",
                 "diagnose",
+                "knowledge",
             },
         )
 

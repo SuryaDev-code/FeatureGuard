@@ -39,6 +39,16 @@ from featureguard.cli.commands.diagnose import (
 )
 from featureguard.cli.commands.doctor import handle_doctor
 from featureguard.cli.commands.init import handle_init
+from featureguard.cli.commands.knowledge import (
+    handle_knowledge_candidates,
+    handle_knowledge_deprecate,
+    handle_knowledge_history,
+    handle_knowledge_list,
+    handle_knowledge_promote,
+    handle_knowledge_revoke,
+    handle_knowledge_search,
+    handle_knowledge_show,
+)
 from featureguard.cli.commands.model import (
     handle_model_approve,
     handle_model_generate,
@@ -89,6 +99,14 @@ __all__ = [
     "handle_diagnose_workflow",
     "handle_doctor",
     "handle_init",
+    "handle_knowledge_candidates",
+    "handle_knowledge_deprecate",
+    "handle_knowledge_history",
+    "handle_knowledge_list",
+    "handle_knowledge_promote",
+    "handle_knowledge_revoke",
+    "handle_knowledge_search",
+    "handle_knowledge_show",
     "handle_model_approve",
     "handle_model_generate",
     "handle_model_inspect",
