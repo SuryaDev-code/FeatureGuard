@@ -24,6 +24,7 @@ from featureguard.cli.commands import (
     handle_code_export,
     handle_code_inspect,
     handle_code_trace,
+    handle_coverage_analyze,
     handle_config_init,
     handle_config_show,
     handle_config_validate,
@@ -66,6 +67,7 @@ from featureguard.llm.base import LLMProvider
 from featureguard.services import (
     CandidateService,
     CodeIntelService,
+    CoverageService,
     DiagnosticsService,
     DoctorService,
     KnowledgeService,
@@ -246,6 +248,7 @@ def main(
     )
     know_svc = KnowledgeService()
     know_val_svc = KnowledgeValidationService(knowledge_service=know_svc)
+    cov_svc = CoverageService(requirement_service=req_svc, verification_service=ver_svc)
 
     try:
         if args.command == "init":
@@ -477,6 +480,12 @@ def main(
             output.error(
                 "Missing knowledge subcommand. Expected 'list', 'search', 'show', 'candidates', 'promote', 'history', 'revoke', or 'deprecate'."
             )
+            return int(ExitCode.INVALID_USAGE)
+        if args.command == "coverage":
+            subcmd = getattr(args, "coverage_command", None)
+            if subcmd == "analyze":
+                return handle_coverage_analyze(args, coverage_service=cov_svc, output=output, cwd=cwd)
+            output.error("Missing coverage subcommand. Expected 'analyze'.")
             return int(ExitCode.INVALID_USAGE)
 
         parser.print_help(file=stdout)

@@ -1073,4 +1073,35 @@ def build_parser() -> argparse.ArgumentParser:
     kv_rev.add_argument("--confirm", action="store_true", help="Explicit confirmation required.")
     kv_rev.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    # featureguard coverage {analyze}
+    cov_parser = subparsers.add_parser(
+        "coverage",
+        formatter_class=_RAW_HELP,
+        help="Analyze M18 verification coverage, assertion strength, and evidence sufficiency (advisory).",
+        epilog=(
+            "Examples:\n"
+            "  featureguard coverage analyze --spec spec --run run_01\n"
+            "  featureguard coverage analyze --spec spec --run run_01 --source ./app --use-memory --json"
+        ),
+    )
+    cov_sub = cov_parser.add_subparsers(dest="coverage_command", metavar="SUBCOMMAND")
+    cov_an = cov_sub.add_parser(
+        "analyze",
+        formatter_class=_RAW_HELP,
+        help="Compute a read-only requirement-to-evidence coverage matrix for a spec and run.",
+        epilog=(
+            "Examples:\n"
+            "  featureguard coverage analyze --spec spec --run run_01\n"
+            "  featureguard coverage analyze --spec spec --run run_01 --source ./app --plan --use-memory"
+        ),
+    )
+    cov_an.add_argument("--spec", required=True, help="Saved requirement specification artifact name.")
+    cov_an.add_argument("--run", required=True, help="Saved verification run artifact name.")
+    cov_an.add_argument("--source", default=None, help="Optional candidate source directory for static-only path comparison.")
+    cov_an.add_argument("--plan", dest="include_plan", action="store_true", help="Include deterministic scenario planning summary.")
+    cov_an.add_argument("--use-memory", dest="use_memory", action="store_true", help="Include advisory M16/M17 historical knowledge hints (hypothesis only).")
+    cov_an.add_argument("--framework", default=None, help="Comma-separated framework tags for advisory knowledge lookup.")
+    cov_an.add_argument("--max-gaps", dest="max_gaps", type=int, default=None, help="Optional maximum number of coverage gaps returned.")
+    cov_an.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     return parser

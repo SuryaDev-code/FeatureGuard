@@ -120,6 +120,27 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
+def _safe_response_headers(
+    headers: Mapping[str, str],
+    sensitive_values: set[str],
+    short_sensitive_values: set[str],
+) -> dict[str, str]:
+    redacted = redact_headers({str(k): str(v) for k, v in headers.items()})
+    return {
+        key: (
+            val
+            if val == "<REDACTED>"
+            else _mask_all_known_secrets(
+                val,
+                sensitive_values,
+                short_sensitive_values,
+                suppress_unsafe_short="<REDACTED>",
+            )
+        )
+        for key, val in redacted.items()
+    }
+
+
 def redact_body(
     body: Any,
     sensitive_values: set[str] | None = None,
@@ -619,6 +640,9 @@ def run_sequence(
                             f"{type(exc).__name__} (diagnostic suppressed: may contain short runtime secret)."
                         ),
                     )
+                    safe_headers = _safe_response_headers(
+                        response_headers, sensitive_values, short_sensitive_values
+                    )
                     observations.append(
                         StepObservation(
                             step_id=step.step_id,
@@ -631,6 +655,7 @@ def run_sequence(
                             extracted_vars={},
                             error=reason,
                             status_matched=status_matched,
+                            response_headers=safe_headers,
                         )
                     )
                     return ExecutionTrace(
@@ -655,6 +680,9 @@ def run_sequence(
                         )
 
             safe_body = redact_body(parsed_body, sensitive_values, short_sensitive_values)
+            safe_headers = _safe_response_headers(
+                response_headers, sensitive_values, short_sensitive_values
+            )
             observations.append(
                 StepObservation(
                     step_id=step.step_id,
@@ -665,6 +693,7 @@ def run_sequence(
                     extracted_vars=recorded_extracted,
                     error=step_error,
                     status_matched=status_matched,
+                    response_headers=safe_headers,
                 )
             )
 

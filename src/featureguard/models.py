@@ -64,6 +64,7 @@ class StepObservation:
     extracted_vars: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     status_matched: bool | None = None
+    response_headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

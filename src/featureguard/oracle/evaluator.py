@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
 from typing import Any
 import uuid
 
@@ -144,6 +145,167 @@ def _resolve_json(json_path: str, response_body: Any) -> tuple[bool, Any, str | 
         return False, None, str(exc)
 
 
+def _json_type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (list, tuple)):
+        return "array"
+    if isinstance(value, Mapping):
+        return "object"
+    return type(value).__name__
+
+
+def _compare_numeric(lhs: int | float, op: str, rhs: int | float) -> bool:
+    if op == "eq":
+        return lhs == rhs
+    if op == "gt":
+        return lhs > rhs
+    if op == "gte":
+        return lhs >= rhs
+    if op == "lt":
+        return lhs < rhs
+    if op == "lte":
+        return lhs <= rhs
+    return False
+
+
+def _evaluate_state_delta(
+    assertion: OracleAssertion,
+    state: _SequenceExecutionState,
+    target_obs: StepObservation,
+) -> AssertionResult:
+    assert assertion.baseline_step_id is not None
+    assert state.trace is not None
+    base_obs = state.valid_obs_by_step.get(assertion.baseline_step_id)
+    if base_obs is None:
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+            reason=f"Baseline step {assertion.baseline_step_id!r} observation is missing.",
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=assertion.step_id,
+                aborted=state.trace.aborted,
+                detail=_bound_detail(f"missing baseline_step_id={assertion.baseline_step_id!r}"),
+            ),
+        )
+    expected_ids = [s.step_id for s in state.sequence.steps]
+    if expected_ids.index(assertion.baseline_step_id) >= expected_ids.index(assertion.step_id):
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+            reason=(
+                f"Baseline step {assertion.baseline_step_id!r} must precede target step {assertion.step_id!r}."
+            ),
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=assertion.step_id,
+                aborted=state.trace.aborted,
+                detail="invalid baseline/target ordering",
+            ),
+        )
+    if assertion.var_name is not None:
+        if assertion.var_name not in base_obs.extracted_vars or assertion.var_name not in target_obs.extracted_vars:
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+                reason=f"Extracted variable {assertion.var_name!r} missing from baseline or target step.",
+                evidence=EvidenceCitation(
+                    sequence_id=assertion.sequence_id,
+                    step_id=assertion.step_id,
+                    status_code=target_obs.status_code,
+                    aborted=state.trace.aborted,
+                    detail=_bound_detail(f"delta var={assertion.var_name!r} missing"),
+                ),
+            )
+        before_val = base_obs.extracted_vars[assertion.var_name]
+        after_val = target_obs.extracted_vars[assertion.var_name]
+    else:
+        assert assertion.json_path is not None
+        ok_b, before_val, _ = _resolve_json(assertion.json_path, base_obs.response_body)
+        ok_t, after_val, _ = _resolve_json(assertion.json_path, target_obs.response_body)
+        if not ok_b or not ok_t:
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+                reason=f"JSON path {assertion.json_path!r} missing from baseline or target step.",
+                evidence=EvidenceCitation(
+                    sequence_id=assertion.sequence_id,
+                    step_id=assertion.step_id,
+                    status_code=target_obs.status_code,
+                    aborted=state.trace.aborted,
+                    detail=_bound_detail(f"delta json_path={assertion.json_path!r} missing"),
+                ),
+            )
+    if _contains_redacted(before_val) or _contains_redacted(after_val):
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+            reason="Redacted evidence observed; state delta cannot be verified.",
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=assertion.step_id,
+                status_code=target_obs.status_code,
+                aborted=state.trace.aborted,
+                detail="delta contains <REDACTED>",
+            ),
+            redacted_placeholder_observed=True,
+        )
+    op = assertion.expected["op"]
+    cite = EvidenceCitation(
+        sequence_id=assertion.sequence_id,
+        step_id=assertion.step_id,
+        status_code=target_obs.status_code,
+        aborted=state.trace.aborted,
+        detail=_bound_detail(f"delta op={op} baseline={assertion.baseline_step_id}"),
+    )
+    if op == "changed":
+        passed = not _strict_equals(before_val, after_val)
+    elif op == "unchanged":
+        passed = _strict_equals(before_val, after_val)
+    else:
+        if (
+            isinstance(before_val, bool)
+            or isinstance(after_val, bool)
+            or not isinstance(before_val, (int, float))
+            or not isinstance(after_val, (int, float))
+            or not math.isfinite(before_val)
+            or not math.isfinite(after_val)
+        ):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.FAIL,
+                reason=f"STATE_DELTA_CHECK {op!r} requires finite numeric before/after values (not bool).",
+                evidence=cite,
+            )
+        passed = after_val > before_val if op == "incremented" else after_val < before_val
+    return AssertionResult(
+        assertion_id=assertion.assertion_id,
+        claim_ref=assertion.claim_ref,
+        verdict=OracleVerdictKind.PASS if passed else OracleVerdictKind.FAIL,
+        reason=(
+            f"State delta check {op!r} passed."
+            if passed
+            else f"State delta check {op!r} failed."
+        ),
+        evidence=cite,
+    )
+
+
 def _evaluate_assertion_against_observation(
     assertion: OracleAssertion,
     obs: StepObservation,
@@ -252,6 +414,65 @@ def _evaluate_assertion_against_observation(
             evidence=citation_base,
         )
 
+    if assertion.kind is AssertionKind.RESPONSE_HEADER_EQUALS:
+        assert assertion.header_name is not None
+        target_name = assertion.header_name.strip().lower()
+        found_val: str | None = None
+        for k, v in obs.response_headers.items():
+            if str(k).strip().lower() == target_name:
+                found_val = str(v)
+                break
+        if found_val is None:
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.FAIL,
+                reason=f"Response header {assertion.header_name!r} is missing.",
+                evidence=EvidenceCitation(
+                    sequence_id=assertion.sequence_id,
+                    step_id=obs.step_id,
+                    status_code=obs.status_code,
+                    error=obs.error,
+                    aborted=aborted,
+                    detail=_bound_detail(f"missing header={assertion.header_name!r}"),
+                ),
+            )
+        if "<REDACTED>" in found_val:
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+                reason=f"Response header {assertion.header_name!r} is redacted; equality cannot be verified.",
+                evidence=EvidenceCitation(
+                    sequence_id=assertion.sequence_id,
+                    step_id=obs.step_id,
+                    status_code=obs.status_code,
+                    error=obs.error,
+                    aborted=aborted,
+                    detail=_bound_detail(f"header={assertion.header_name!r} redacted"),
+                ),
+                redacted_placeholder_observed=True,
+            )
+        matched = found_val == assertion.expected
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.PASS if matched else OracleVerdictKind.FAIL,
+            reason=(
+                f"Response header {assertion.header_name!r} matched expected value."
+                if matched
+                else f"Response header {assertion.header_name!r} did not match expected value."
+            ),
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=obs.step_id,
+                status_code=obs.status_code,
+                error=obs.error,
+                aborted=aborted,
+                detail=_bound_detail(f"header={assertion.header_name!r} matched={matched}"),
+            ),
+        )
+
     assert assertion.json_path is not None
     found, value, err_reason = _resolve_json(assertion.json_path, obs.response_body)
     if not found:
@@ -328,6 +549,131 @@ def _evaluate_assertion_against_observation(
                     f"json_path={assertion.json_path!r} empty/null ({type(value).__name__})"
                 ),
             ),
+        )
+
+    if assertion.kind is AssertionKind.JSON_FIELD_TYPE:
+        actual_type = _json_type_name(value)
+        matched = actual_type == assertion.expected or (
+            assertion.expected == "number" and actual_type == "integer"
+        )
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.PASS if matched else OracleVerdictKind.FAIL,
+            reason=(
+                f"JSON field {assertion.json_path!r} has expected type {assertion.expected!r}."
+                if matched
+                else f"JSON field {assertion.json_path!r} has type {actual_type!r}, expected {assertion.expected!r}."
+            ),
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=obs.step_id,
+                status_code=obs.status_code,
+                error=obs.error,
+                aborted=aborted,
+                detail=_bound_detail(f"json_path={assertion.json_path!r} type={actual_type}"),
+            ),
+        )
+
+    if assertion.kind is AssertionKind.NUMERIC_COMPARE:
+        if _contains_redacted(value):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+                reason=f"JSON field {assertion.json_path!r} is redacted; numeric comparison cannot be verified.",
+                evidence=citation_base,
+                redacted_placeholder_observed=True,
+            )
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.FAIL,
+                reason=f"JSON field {assertion.json_path!r} is not a finite number (type={_json_type_name(value)}).",
+                evidence=citation_base,
+            )
+        op = assertion.expected["op"]
+        rhs = assertion.expected["value"]
+        passed = _compare_numeric(value, op, rhs)
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.PASS if passed else OracleVerdictKind.FAIL,
+            reason=(
+                f"JSON field {assertion.json_path!r} satisfied {op} {rhs}."
+                if passed
+                else f"JSON field {assertion.json_path!r} failed {op} {rhs}."
+            ),
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=obs.step_id,
+                status_code=obs.status_code,
+                error=obs.error,
+                aborted=aborted,
+                detail=_bound_detail(f"json_path={assertion.json_path!r} {op} {rhs} -> {passed}"),
+            ),
+        )
+
+    if assertion.kind is AssertionKind.LIST_LENGTH:
+        if not isinstance(value, (list, tuple)):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.FAIL,
+                reason=f"JSON field {assertion.json_path!r} is not a JSON array (type={_json_type_name(value)}).",
+                evidence=citation_base,
+            )
+        op = assertion.expected["op"]
+        rhs = assertion.expected["value"]
+        actual_len = len(value)
+        passed = _compare_numeric(actual_len, op, rhs)
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.PASS if passed else OracleVerdictKind.FAIL,
+            reason=(
+                f"JSON array {assertion.json_path!r} length {actual_len} satisfied {op} {rhs}."
+                if passed
+                else f"JSON array {assertion.json_path!r} length {actual_len} failed {op} {rhs}."
+            ),
+            evidence=EvidenceCitation(
+                sequence_id=assertion.sequence_id,
+                step_id=obs.step_id,
+                status_code=obs.status_code,
+                error=obs.error,
+                aborted=aborted,
+                detail=_bound_detail(f"json_path={assertion.json_path!r} len={actual_len} {op} {rhs}"),
+            ),
+        )
+
+    if assertion.kind is AssertionKind.JSON_FIELD_NOT_EQUALS:
+        if _contains_redacted(value):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.INSUFFICIENT_EVIDENCE,
+                reason=(
+                    f"JSON field {assertion.json_path!r} contains redacted evidence; "
+                    "inequality cannot be verified."
+                ),
+                evidence=citation_base,
+                redacted_placeholder_observed=True,
+            )
+        if not _strict_equals(value, assertion.expected):
+            return AssertionResult(
+                assertion_id=assertion.assertion_id,
+                claim_ref=assertion.claim_ref,
+                verdict=OracleVerdictKind.PASS,
+                reason=f"JSON field {assertion.json_path!r} differed from disallowed value.",
+                evidence=citation_base,
+            )
+        return AssertionResult(
+            assertion_id=assertion.assertion_id,
+            claim_ref=assertion.claim_ref,
+            verdict=OracleVerdictKind.FAIL,
+            reason=f"JSON field {assertion.json_path!r} matched disallowed value.",
+            evidence=citation_base,
         )
 
     # JSON_FIELD_EQUALS
@@ -424,6 +770,9 @@ def _evaluate_assertion(
                 detail=_bound_detail(obs.error or "no HTTP status"),
             ),
         )
+
+    if assertion.kind is AssertionKind.STATE_DELTA_CHECK:
+        return _evaluate_state_delta(assertion, state, obs)
 
     return _evaluate_assertion_against_observation(assertion, obs, state.trace.aborted)
 

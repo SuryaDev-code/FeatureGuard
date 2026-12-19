@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
+import math
 import re
 from types import MappingProxyType
 from typing import Any
@@ -81,9 +82,23 @@ class AssertionKind(StrEnum):
     HTTP_STATUS = "http_status"
     JSON_FIELD_EXISTS = "json_field_exists"
     JSON_FIELD_EQUALS = "json_field_equals"
+    JSON_FIELD_NOT_EQUALS = "json_field_not_equals"
     JSON_FIELD_NOT_EMPTY = "json_field_not_empty"
+    JSON_FIELD_TYPE = "json_field_type"
+    NUMERIC_COMPARE = "numeric_compare"
+    LIST_LENGTH = "list_length"
     BODY_CONTAINS = "body_contains"
     EXTRACTED_VAR_EXISTS = "extracted_var_exists"
+    RESPONSE_HEADER_EQUALS = "response_header_equals"
+    STATE_DELTA_CHECK = "state_delta_check"
+
+
+_ALLOWED_JSON_TYPES = frozenset(
+    {"string", "integer", "number", "boolean", "array", "object", "null"}
+)
+_NUMERIC_OPS = frozenset({"gt", "gte", "lt", "lte"})
+_LENGTH_OPS = frozenset({"eq", "gt", "gte", "lt", "lte"})
+_DELTA_OPS = frozenset({"changed", "unchanged", "incremented", "decremented"})
 
 
 @dataclass(frozen=True)
@@ -145,6 +160,8 @@ class OracleAssertion:
     var_name: str | None = None
     expected: Any = None
     description: str = ""
+    header_name: str | None = None
+    baseline_step_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_str("assertion_id", self.assertion_id)
@@ -171,30 +188,153 @@ class OracleAssertion:
                 raise ValueError(
                     "HTTP_STATUS assertion requires integer expected status in [100, 599]."
                 )
-            if self.json_path is not None or self.var_name is not None:
-                raise ValueError("HTTP_STATUS assertion must not set json_path or var_name.")
+            if (
+                self.json_path is not None
+                or self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "HTTP_STATUS assertion must not set json_path, var_name, header_name, or baseline_step_id."
+                )
         elif self.kind in {AssertionKind.JSON_FIELD_EXISTS, AssertionKind.JSON_FIELD_NOT_EMPTY}:
             _require_non_empty_str("json_path", self.json_path)
-            if self.expected is not None or self.var_name is not None:
-                raise ValueError(f"{self.kind.value} must not set expected or var_name.")
-        elif self.kind is AssertionKind.JSON_FIELD_EQUALS:
+            if (
+                self.expected is not None
+                or self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    f"{self.kind.value} must not set expected, var_name, header_name, or baseline_step_id."
+                )
+        elif self.kind in {AssertionKind.JSON_FIELD_EQUALS, AssertionKind.JSON_FIELD_NOT_EQUALS}:
             _require_non_empty_str("json_path", self.json_path)
-            if self.var_name is not None:
-                raise ValueError("JSON_FIELD_EQUALS must not set var_name.")
+            if (
+                self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    f"{self.kind.value} must not set var_name, header_name, or baseline_step_id."
+                )
             if _contains_redacted_sentinel(self.expected):
                 raise ValueError(
-                    "JSON_FIELD_EQUALS cannot use '<REDACTED>' as an expected literal."
+                    f"{self.kind.value} cannot use '<REDACTED>' as an expected literal."
                 )
+        elif self.kind is AssertionKind.JSON_FIELD_TYPE:
+            _require_non_empty_str("json_path", self.json_path)
+            if (
+                self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "JSON_FIELD_TYPE must not set var_name, header_name, or baseline_step_id."
+                )
+            if not isinstance(self.expected, str) or self.expected not in _ALLOWED_JSON_TYPES:
+                raise ValueError(
+                    f"JSON_FIELD_TYPE expected must be one of {sorted(_ALLOWED_JSON_TYPES)}."
+                )
+        elif self.kind is AssertionKind.NUMERIC_COMPARE:
+            _require_non_empty_str("json_path", self.json_path)
+            if (
+                self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "NUMERIC_COMPARE must not set var_name, header_name, or baseline_step_id."
+                )
+            if not isinstance(self.expected, Mapping) or set(self.expected.keys()) != {"op", "value"}:
+                raise ValueError(
+                    "NUMERIC_COMPARE expected must be a mapping with exact keys {'op', 'value'}."
+                )
+            op = self.expected.get("op")
+            val = self.expected.get("value")
+            if op not in _NUMERIC_OPS:
+                raise ValueError(f"NUMERIC_COMPARE op must be one of {sorted(_NUMERIC_OPS)}.")
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError("NUMERIC_COMPARE value must be a finite int or float (not bool).")
+        elif self.kind is AssertionKind.LIST_LENGTH:
+            _require_non_empty_str("json_path", self.json_path)
+            if (
+                self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "LIST_LENGTH must not set var_name, header_name, or baseline_step_id."
+                )
+            if not isinstance(self.expected, Mapping) or set(self.expected.keys()) != {"op", "value"}:
+                raise ValueError(
+                    "LIST_LENGTH expected must be a mapping with exact keys {'op', 'value'}."
+                )
+            op = self.expected.get("op")
+            val = self.expected.get("value")
+            if op not in _LENGTH_OPS:
+                raise ValueError(f"LIST_LENGTH op must be one of {sorted(_LENGTH_OPS)}.")
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError("LIST_LENGTH value must be a non-negative integer (not bool).")
         elif self.kind is AssertionKind.BODY_CONTAINS:
             _require_non_empty_str("expected", self.expected)
             if self.expected == "<REDACTED>":
                 raise ValueError("BODY_CONTAINS cannot use '<REDACTED>' as an expected literal.")
-            if self.json_path is not None or self.var_name is not None:
-                raise ValueError("BODY_CONTAINS must not set json_path or var_name.")
+            if (
+                self.json_path is not None
+                or self.var_name is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "BODY_CONTAINS must not set json_path, var_name, header_name, or baseline_step_id."
+                )
         elif self.kind is AssertionKind.EXTRACTED_VAR_EXISTS:
             _require_non_empty_str("var_name", self.var_name)
-            if self.json_path is not None or self.expected is not None:
-                raise ValueError("EXTRACTED_VAR_EXISTS must not set json_path or expected.")
+            if (
+                self.json_path is not None
+                or self.expected is not None
+                or self.header_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "EXTRACTED_VAR_EXISTS must not set json_path, expected, header_name, or baseline_step_id."
+                )
+        elif self.kind is AssertionKind.RESPONSE_HEADER_EQUALS:
+            _require_non_empty_str("header_name", self.header_name)
+            _require_non_empty_str("expected", self.expected)
+            if _contains_redacted_sentinel(self.expected):
+                raise ValueError(
+                    "RESPONSE_HEADER_EQUALS cannot use '<REDACTED>' as an expected literal."
+                )
+            if (
+                self.json_path is not None
+                or self.var_name is not None
+                or self.baseline_step_id is not None
+            ):
+                raise ValueError(
+                    "RESPONSE_HEADER_EQUALS must not set json_path, var_name, or baseline_step_id."
+                )
+        elif self.kind is AssertionKind.STATE_DELTA_CHECK:
+            _require_non_empty_str("baseline_step_id", self.baseline_step_id)
+            if self.baseline_step_id == self.step_id:
+                raise ValueError("STATE_DELTA_CHECK baseline_step_id must differ from step_id.")
+            if self.header_name is not None:
+                raise ValueError("STATE_DELTA_CHECK must not set header_name.")
+            if (self.json_path is not None) == (self.var_name is not None):
+                raise ValueError(
+                    "STATE_DELTA_CHECK requires exactly one of json_path or var_name."
+                )
+            if self.json_path is not None:
+                _require_non_empty_str("json_path", self.json_path)
+            if self.var_name is not None:
+                _require_non_empty_str("var_name", self.var_name)
+            if not isinstance(self.expected, Mapping) or set(self.expected.keys()) != {"op"}:
+                raise ValueError(
+                    "STATE_DELTA_CHECK expected must be a mapping with exact key {'op'}."
+                )
+            if self.expected.get("op") not in _DELTA_OPS:
+                raise ValueError(f"STATE_DELTA_CHECK op must be one of {sorted(_DELTA_OPS)}.")
 
 
 @dataclass(frozen=True)

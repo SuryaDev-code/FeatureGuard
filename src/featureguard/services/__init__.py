@@ -65,6 +65,7 @@ __all__ = [
     "CandidateValidationResult",
     "CodeIntelService",
     "CodeIntelServiceResult",
+    "CoverageService",
     "ConfigShowResult",
     "ConfigValidationIssue",
     "ConfigValidationResult",
@@ -115,6 +116,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "CoverageService":
+        from featureguard.services.coverage_service import CoverageService
+
+        return CoverageService
     if name == "DiagnosticsService":
         from featureguard.services.diagnostics_service import DiagnosticsService
 
