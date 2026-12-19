@@ -337,7 +337,12 @@ class TestDeterminismAndSafety:
 
         idx = build_codebase_index(proj)
         assert [m.relative_path for m in idx.modules] == ["ok.py"]
-        assert any(d.code == "SCAN_ISSUE" for d in idx.diagnostics)
+        assert any(
+            d.code == "SYMLINK_SKIPPED"
+            and d.severity == ScanIssueSeverity.SKIPPED
+            and d.relative_path == "escape.py"
+            for d in idx.diagnostics
+        )
 
 
 class TestStudentManagementExampleBenchmark:
