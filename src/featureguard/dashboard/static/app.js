@@ -1,0 +1,1021 @@
+(() => {
+  const PLANNED_META = {};
+
+  let currentPage = "overview";
+  let projectSelected = false;
+  let csrfToken = "";
+  let verificationOptions = null;
+  let lastCreatedRunId = null;
+  let currentM10SnapshotId = null;
+  let m10NavSeq = 0;
+
+  const $ = (id) => document.getElementById(id);
+
+  function showAlert(msg, kind = "error") {
+    const box = $("alert-box");
+    box.textContent = msg;
+    box.className = `alert ${kind}`;
+  }
+
+  function clearAlert() {
+    $("alert-box").className = "alert hidden";
+  }
+
+  function badgeClass(val) {
+    const v = String(val || "").toLowerCase();
+    if (["pass", "completed", "implemented", "clear", "ok"].includes(v)) return "ok";
+    if (["fail", "invalid", "missing", "error"].includes(v)) return "fail";
+    if (["partially_implemented", "unverified", "insufficient_evidence", "ambiguous"].includes(v)) return "warn";
+    return "info";
+  }
+
+  async function api(url, opts = {}) {
+    const method = String(opts.method || "GET").toUpperCase();
+    const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && csrfToken) {
+      headers["X-SpecTrace-CSRF"] = csrfToken;
+    }
+    const res = await fetch(url, { ...opts, method, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function setPage(page) {
+    currentPage = page;
+    clearAlert();
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.page === page);
+    });
+    document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
+
+    if (PLANNED_META[page]) {
+      $("page-title").textContent = PLANNED_META[page].title;
+      $("planned-title").textContent = PLANNED_META[page].title;
+      $("planned-desc").textContent = PLANNED_META[page].desc;
+      $("page-planned").classList.add("active");
+      return;
+    }
+
+    const titles = {
+      overview: "Overview",
+      projects: "Projects",
+      requirements: "Requirements",
+      "code-intel": "Code Intelligence (Advisory)",
+      verification: "Verification (M2)",
+      results: "Results (M4 Authority)",
+      coverage: "Coverage & Traceability (M18 / M19)",
+      reports: "Reports & Evidence"
+    };
+    $("page-title").textContent = titles[page] || "SpecTrace";
+    $(`page-${page}`).classList.add("active");
+
+    if (page === "overview") loadOverview();
+    if (page === "requirements") loadRequirementsList();
+    if (page === "code-intel") loadCodeIntelSources();
+    if (page === "verification") loadVerificationOptions();
+    if (page === "results") loadRunsList();
+    if (page === "coverage") loadCoverageSelectors();
+    if (page === "reports") loadReportsPage();
+  }
+
+  async function loadHealth() {
+    try {
+      const h = await api("/api/health");
+      csrfToken = h.csrf_token || "";
+      $("health-status").textContent = `● ${h.product} v${h.version} (Local)`;
+    } catch {
+      $("health-status").textContent = "● Disconnected";
+      $("health-status").style.color = "var(--fail)";
+    }
+  }
+
+  function renderProjectDetail(proj) {
+    const card = $("project-detail-card");
+    if (!proj) {
+      card.classList.add("hidden");
+      $("active-project-label").textContent = "No project workspace selected";
+      return;
+    }
+    $("active-project-label").textContent = `${proj.project_name} — ${proj.root_path}`;
+    const dl = $("project-detail-list");
+    dl.innerHTML = "";
+    const entries = [
+      ["Project Name", proj.project_name],
+      ["Project ID", proj.project_id],
+      ["Schema Version", proj.schema_version],
+      ["Location", proj.root_path]
+    ];
+    for (const [k, v] of entries) {
+      const dt = document.createElement("dt");
+      dt.textContent = k;
+      const dd = document.createElement("dd");
+      dd.textContent = String(v);
+      dl.append(dt, dd);
+    }
+    card.classList.remove("hidden");
+  }
+
+  async function loadOverview() {
+    try {
+      const data = await api("/api/overview");
+      projectSelected = Boolean(data.project_selected);
+      if (!projectSelected) {
+        $("overview-empty").classList.remove("hidden");
+        $("overview-content").classList.add("hidden");
+        renderProjectDetail(null);
+        return;
+      }
+      $("overview-empty").classList.add("hidden");
+      $("overview-content").classList.remove("hidden");
+      renderProjectDetail(data.project);
+      $("kpi-project-name").textContent = data.project.project_name;
+      $("kpi-specs").textContent = String(data.counts.specs ?? 0);
+      $("kpi-runs").textContent = String(data.counts.runs ?? 0);
+
+      const tbody = $("runs-tbody");
+      tbody.innerHTML = "";
+      if (!data.recent_runs.length) {
+        $("runs-empty").classList.remove("hidden");
+        $("runs-table").classList.add("hidden");
+        return;
+      }
+      $("runs-empty").classList.add("hidden");
+      $("runs-table").classList.remove("hidden");
+      for (const r of data.recent_runs) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><code>${escapeHtml(r.run_id)}</code></td>
+          <td>${escapeHtml(r.spec_id || "—")}</td>
+          <td><span class="badge ${badgeClass(r.status)}">${escapeHtml(r.status)}</span></td>
+          <td><span class="badge ${badgeClass(r.overall_verdict)}">${escapeHtml(r.overall_verdict)}</span></td>
+          <td>${r.has_assertion_meta ? '<span class="badge ok">Linked</span>' : '<span class="badge warn">None</span>'}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function loadRequirementsList() {
+    if (!projectSelected) {
+      $("reqs-no-project").classList.remove("hidden");
+      $("reqs-workspace").classList.add("hidden");
+      return;
+    }
+    $("reqs-no-project").classList.add("hidden");
+    $("reqs-workspace").classList.remove("hidden");
+    try {
+      const data = await api("/api/requirements");
+      const sel = $("spec-select");
+      sel.innerHTML = "";
+      if (!data.specs.length) {
+        $("reqs-empty").classList.remove("hidden");
+        $("reqs-list").innerHTML = "";
+        return;
+      }
+      $("reqs-empty").classList.add("hidden");
+      for (const s of data.specs) {
+        const opt = document.createElement("option");
+        opt.value = s.name;
+        opt.textContent = s.name;
+        sel.appendChild(opt);
+      }
+      await loadRequirementSpec(data.specs[0].name);
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function loadRequirementSpec(specName) {
+    try {
+      const spec = await api(`/api/requirements/${encodeURIComponent(specName)}`);
+      const container = $("reqs-list");
+      container.innerHTML = "";
+      for (const r of spec.requirements) {
+        const card = document.createElement("div");
+        card.className = "card req-card";
+        const outcomes = r.expected_outcomes
+          .map((o) => `<li>${escapeHtml(o.text)} <span class="badge info">${escapeHtml(o.provenance)}</span></li>`)
+          .join("");
+        const ambs = r.ambiguities
+          .map((a) => `<li><strong>${escapeHtml(a.code)}:</strong> ${escapeHtml(a.message)}</li>`)
+          .join("");
+        card.innerHTML = `
+          <h3>
+            <code>${escapeHtml(r.requirement_id)}</code>
+            <span>${escapeHtml(r.title)}</span>
+            <span class="badge ${badgeClass(r.status)}">${escapeHtml(r.status)}</span>
+          </h3>
+          <div class="req-meta">Action: ${escapeHtml(r.action.text)} (${escapeHtml(r.action.provenance)})</div>
+          ${outcomes ? `<div class="helper"><strong>Expected Outcomes</strong><ul class="req-list">${outcomes}</ul></div>` : ""}
+          ${ambs ? `<div class="helper"><strong>Open Ambiguities</strong><ul class="req-list">${ambs}</ul></div>` : ""}
+        `;
+        container.appendChild(card);
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  function renderKpis(containerId, items) {
+    const el = $(containerId);
+    el.innerHTML = "";
+    for (const [label, value] of items) {
+      const card = document.createElement("div");
+      card.className = "card kpi";
+      card.innerHTML = `<div class="kpi-label">${escapeHtml(label)}</div><div class="kpi-value small">${escapeHtml(value)}</div>`;
+      el.appendChild(card);
+    }
+  }
+
+  function renderTable(containerId, headers, rows, emptyMsg) {
+    const el = $(containerId);
+    if (!rows.length) {
+      el.innerHTML = `<div class="empty-inline">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
+    const ths = headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
+    const trs = rows
+      .map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`)
+      .join("");
+    el.innerHTML = `<table class="data-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+  }
+
+  function renderM10Stages(stages) {
+    const el = $("ci-m10-stages");
+    el.innerHTML = "";
+    if (!stages.length) {
+      el.innerHTML = '<div class="empty-inline">No stage-level observability details available.</div>';
+      return;
+    }
+    for (const st of stages) {
+      const card = document.createElement("div");
+      const status = String(st.status || "unknown").toLowerCase();
+      card.className = `stage-card stage-${escapeHtml(status)}`;
+
+      let statusBadge = "";
+      if (status === "complete") {
+        statusBadge = '<span class="badge ok">Complete</span>';
+      } else if (status === "incomplete") {
+        statusBadge = '<span class="badge warn">Incomplete</span>';
+      } else if (status === "skipped") {
+        statusBadge = '<span class="badge info">Skipped</span>';
+      } else if (status === "not_truncated") {
+        statusBadge = '<span class="badge info">Completion Not Exposed</span>';
+      } else {
+        statusBadge = '<span class="badge info">Unknown</span>';
+      }
+
+      const truncBadge =
+        st.truncated === true
+          ? '<span class="badge fail">Truncated</span>'
+          : st.truncated === false
+            ? '<span class="badge ok">Not Truncated</span>'
+            : '<span class="badge info">Truncation N/A</span>';
+
+      const obsParts = Object.entries(st.observed || {}).map(([k, v]) => `${k}=${v}`);
+      const limParts = st.limits
+        ? Object.entries(st.limits).map(([k, v]) => `${k}=${v}`)
+        : [];
+      const diagSummary = st.diagnostics && st.diagnostics.summary;
+      const diagCounts = (st.diagnostics && st.diagnostics.counts_by_code) || {};
+      const diagExamples = (st.diagnostics && st.diagnostics.examples) || {};
+      let diagHtml = "";
+      if (diagSummary && Array.isArray(diagSummary.groups) && diagSummary.groups.length) {
+        const metaNote = diagSummary.truncated
+          ? `<div class="stage-metrics"><strong>Grouped Summary:</strong> showing ${escapeHtml(diagSummary.returned_groups)} of ${escapeHtml(diagSummary.total_groups)} groups (${escapeHtml(diagSummary.omitted_groups)} omitted; raw diagnostics total=${escapeHtml(diagSummary.total_diagnostics)}). Samples are bounded.</div>`
+          : `<div class="stage-metrics"><strong>Grouped Summary:</strong> ${escapeHtml(diagSummary.total_groups)} groups from ${escapeHtml(diagSummary.total_diagnostics)} original diagnostics (samples are bounded).</div>`;
+        const groupCards = diagSummary.groups.map((g) => {
+          const promBadge = g.prominent ? '<span class="badge warn">Limit / Prominent</span>' : "";
+          const clsBadge = g.classification ? `<span class="badge info">${escapeHtml(g.classification)}</span>` : "";
+          const shownFiles = (g.affected_files || []).length;
+          const totalFiles = typeof g.affected_file_total === "number" ? g.affected_file_total : shownFiles;
+          const fileLabel = g.affected_files_truncated
+            ? `${totalFiles} affected files; showing ${shownFiles}`
+            : `${totalFiles} file${totalFiles === 1 ? "" : "s"}`;
+          const exItems = (g.representative_examples || []).map((ex) => `<li>${escapeHtml(ex)}</li>`).join("");
+          const idNote = (g.sample_diagnostic_ids || []).length
+            ? `<div class="helper" style="margin-top:4px;">Sample IDs: <code>${escapeHtml(g.sample_diagnostic_ids.join(", "))}</code></div>`
+            : "";
+          return `<div class="diag-group ${g.prominent ? "prominent" : ""}">
+            <div class="diag-group-head">
+              <div><code>${escapeHtml(g.code)}</code> <strong>×${escapeHtml(g.occurrence_count)}</strong> <span class="helper">(${escapeHtml(fileLabel)})</span></div>
+              <div class="stage-badges">${promBadge} ${clsBadge}</div>
+            </div>
+            <details><summary>Representative examples (${escapeHtml((g.representative_examples || []).length)}, bounded sample)</summary><ul class="stage-diags">${exItems}</ul>${idNote}</details>
+            ${currentM10SnapshotId ? `<div class="diag-nav-actions"><button type="button" class="diag-btn" data-nav-stage="${escapeHtml(st.stage_id)}" data-nav-group="${escapeHtml(g.group_id)}">View all diagnostics (${escapeHtml(g.occurrence_count)})</button></div><div class="diag-records hidden" id="rec-${escapeHtml(st.stage_id)}-${escapeHtml(g.group_id)}"></div>` : ""}
+          </div>`;
+        }).join("");
+        diagHtml = metaNote + groupCards;
+      } else {
+        const diagItems = Object.entries(diagCounts).map(([code, cnt]) => {
+          const ex = diagExamples[code] ? ` — ${diagExamples[code]}` : "";
+          return `<li><code>${escapeHtml(code)}</code>: <strong>${escapeHtml(cnt)}</strong>${escapeHtml(ex)}</li>`;
+        });
+        diagHtml = diagItems.length ? `<ul class="stage-diags">${diagItems.join("")}</ul>` : "";
+      }
+
+      card.innerHTML = `
+        <div class="stage-header">
+          <div class="stage-title">${escapeHtml(st.display_name || st.stage_id)}</div>
+          <div class="stage-badges">${statusBadge} ${truncBadge}</div>
+        </div>
+        <div class="helper" style="margin-bottom:4px;">${escapeHtml(st.explanation || "")}</div>
+        ${obsParts.length ? `<div class="stage-metrics"><strong>Observed:</strong> ${escapeHtml(obsParts.join(", "))}</div>` : ""}
+        ${limParts.length ? `<div class="stage-metrics"><strong>Configured Limits:</strong> ${escapeHtml(limParts.join(", "))}</div>` : '<div class="stage-metrics"><strong>Configured Limits:</strong> Not exposed by stage model</div>'}
+        ${diagHtml}
+      `;
+      el.appendChild(card);
+    }
+
+    el.querySelectorAll("[data-nav-group]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        loadGroupDiagnostics(btn.dataset.navStage, btn.dataset.navGroup, 0);
+      });
+    });
+  }
+
+  async function loadGroupDiagnostics(stageId, groupId, offset) {
+    const snapId = currentM10SnapshotId;
+    if (!snapId) return;
+    const mySeq = ++m10NavSeq;
+    const box = document.getElementById(`rec-${stageId}-${groupId}`);
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.textContent = "Loading original diagnostics…";
+    try {
+      const limit = 25;
+      const data = await api(
+        `/api/code-intel/deep/${encodeURIComponent(snapId)}/stages/${encodeURIComponent(stageId)}/groups/${encodeURIComponent(groupId)}/diagnostics?offset=${offset}&limit=${limit}`
+      );
+      // Ignore stale responses if snapshot or navigation changed
+      if (mySeq !== m10NavSeq || snapId !== currentM10SnapshotId) return;
+      box.innerHTML = "";
+      const head = document.createElement("div");
+      head.className = "helper";
+      head.textContent = `Original records ${data.total ? offset + 1 : 0}–${offset + data.returned} of ${data.total} (indexed by record_index; diagnostic_id is display metadata only).`;
+      box.appendChild(head);
+
+      for (const item of data.items) {
+        const row = document.createElement("div");
+        row.className = "diag-record-row";
+        const loc = item.relative_path
+          ? `${item.relative_path}${item.line ? `:${item.line}` : ""}`
+          : "no location";
+        row.innerHTML = `
+          <div><code>#${escapeHtml(item.record_index)}</code> <span class="badge info">${escapeHtml(item.severity)}</span> <code>${escapeHtml(item.code)}</code> — ${escapeHtml(loc)}</div>
+          <div style="margin-top:2px;">${escapeHtml(item.message)}</div>
+          <div class="helper">ID (metadata): <code>${escapeHtml(item.diagnostic_id)}</code></div>
+        `;
+        if (item.relative_path && item.line && item.line > 0) {
+          const srcBtn = document.createElement("button");
+          srcBtn.type = "button";
+          srcBtn.className = "diag-btn";
+          srcBtn.textContent = "View source";
+          const srcBox = document.createElement("div");
+          srcBox.className = "hidden";
+          srcBtn.addEventListener("click", () => loadDiagnosticSource(snapId, stageId, item.record_index, srcBox));
+          const act = document.createElement("div");
+          act.className = "diag-nav-actions";
+          act.appendChild(srcBtn);
+          row.appendChild(act);
+          row.appendChild(srcBox);
+        }
+        box.appendChild(row);
+      }
+
+      const pager = document.createElement("div");
+      pager.className = "diag-nav-actions";
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "diag-btn";
+      prevBtn.textContent = "Prev";
+      prevBtn.disabled = offset <= 0;
+      prevBtn.addEventListener("click", () => loadGroupDiagnostics(stageId, groupId, Math.max(0, offset - limit)));
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "diag-btn";
+      nextBtn.textContent = "Next";
+      nextBtn.disabled = !data.has_more;
+      nextBtn.addEventListener("click", () => loadGroupDiagnostics(stageId, groupId, offset + limit));
+      pager.append(prevBtn, nextBtn);
+      box.appendChild(pager);
+    } catch (err) {
+      if (mySeq !== m10NavSeq || snapId !== currentM10SnapshotId) return;
+      box.textContent = err.message;
+    }
+  }
+
+  async function loadDiagnosticSource(snapId, stageId, recordIndex, container) {
+    container.classList.remove("hidden");
+    container.textContent = "Loading source excerpt…";
+    try {
+      const data = await api(
+        `/api/code-intel/deep/${encodeURIComponent(snapId)}/stages/${encodeURIComponent(stageId)}/diagnostics/${recordIndex}/source?context=5`
+      );
+      if (snapId !== currentM10SnapshotId) return;
+      container.innerHTML = "";
+      const note = document.createElement("div");
+      note.className = "helper";
+      note.textContent = `[${data.status}] ${data.message || ""}`;
+      container.appendChild(note);
+      if (Array.isArray(data.lines) && data.lines.length) {
+        const pre = document.createElement("pre");
+        pre.className = "source-excerpt";
+        for (const ln of data.lines) {
+          const span = document.createElement("div");
+          if (ln.is_target) span.className = "source-line-target";
+          span.textContent = `${String(ln.line).padStart(4, " ")} | ${ln.text}`;
+          pre.appendChild(span);
+        }
+        container.appendChild(pre);
+      }
+    } catch (err) {
+      if (snapId !== currentM10SnapshotId) return;
+      container.textContent = err.message;
+    }
+  }
+
+  function renderList(containerId, items, emptyMsg) {
+    const el = $(containerId);
+    if (!items.length) {
+      el.innerHTML = `<li class="empty-inline">${escapeHtml(emptyMsg)}</li>`;
+      return;
+    }
+    el.innerHTML = items.map((i) => `<li>${escapeHtml(i)}</li>`).join("");
+  }
+
+  async function loadCodeIntelSources() {
+    try {
+      const data = await api("/api/code-intel/sources");
+      const sel = $("ci-source-select");
+      sel.innerHTML = "";
+      if (!data.sources.length) {
+        $("ci-no-sources").classList.remove("hidden");
+        $("ci-controls").classList.add("hidden");
+        return;
+      }
+      $("ci-no-sources").classList.add("hidden");
+      $("ci-controls").classList.remove("hidden");
+      for (const s of data.sources) {
+        const opt = document.createElement("option");
+        opt.value = s.source_id;
+        opt.textContent = `${s.source_id} (${s.label})`;
+        sel.appendChild(opt);
+      }
+
+      const specSel = $("ci-spec-select");
+      specSel.innerHTML = '<option value="">None</option>';
+      if (projectSelected) {
+        try {
+          const rdata = await api("/api/requirements");
+          for (const sp of rdata.specs) {
+            const opt = document.createElement("option");
+            opt.value = sp.name;
+            opt.textContent = sp.name;
+            specSel.appendChild(opt);
+          }
+        } catch {
+          // Optional spec selector
+        }
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function runCodeIntel(mode) {
+    clearAlert();
+    const sourceId = $("ci-source-select").value;
+    const specName = $("ci-spec-select").value || null;
+    if (!sourceId) return;
+
+    $("ci-loading").classList.remove("hidden");
+    $("ci-m5-results").classList.add("hidden");
+    $("ci-m10-results").classList.add("hidden");
+    try {
+      const data = await api(`/api/code-intel/${mode}`, {
+        method: "POST",
+        body: JSON.stringify({ source_id: sourceId, spec_name: specName })
+      });
+      if (mode === "inspect") {
+        renderKpis("ci-m5-kpis", [
+          ["Files", data.counts.files],
+          ["Routes (M5)", data.counts.routes],
+          ["Symbols", data.counts.symbols],
+          ["Schemas", data.counts.schemas],
+          ["Dependencies", data.counts.dependencies],
+          ["Truncated", data.truncated ? "Yes" : "No"]
+        ]);
+        renderList("ci-m5-files", data.files, "No files reported.");
+        renderList("ci-m5-deps", data.dependencies, "No dependencies reported.");
+        renderTable(
+          "ci-m5-routes",
+          ["Method", "Path", "Framework", "Handler", "Location"],
+          data.routes.map((r) => [
+            r.http_method,
+            r.path,
+            r.framework,
+            r.handler_qualified_name,
+            `${r.relative_path}:${r.line_start}`
+          ]),
+          "No top-level routes discovered by M5."
+        );
+        renderTable(
+          "ci-m5-schemas",
+          ["Schema", "File", "Fields"],
+          data.schemas.map((s) => [s.name, s.relative_path, s.field_count]),
+          "No schemas discovered."
+        );
+        renderTable(
+          "ci-m5-symbols",
+          ["Symbol", "Kind", "File"],
+          data.symbols.map((s) => [s.name, s.kind, s.relative_path]),
+          "No symbols discovered."
+        );
+        const notes = [
+          ...data.issues.map((i) => `[${i.severity}] ${i.code}: ${i.message}`),
+          ...data.limitations
+        ];
+        renderList("ci-m5-issues", notes, "No advisory issues.");
+        $("ci-m5-results").classList.remove("hidden");
+      } else {
+        renderKpis("ci-m10-kpis", [
+          ["Modules", data.counts.modules],
+          ["Symbols", data.counts.symbols],
+          ["Routes (M10)", data.counts.routes],
+          ["Call Edges", data.counts.call_graph_edges],
+          ["Data-Flow", `${data.counts.data_flow_nodes} / ${data.counts.data_flow_edges}`],
+          ["Paths / Complete", `${data.counts.execution_paths} / ${data.complete ? "Yes" : "Partial"}`]
+        ]);
+        currentM10SnapshotId = data.snapshot_id || null;
+        renderM10Stages(data.stages || []);
+        renderList("ci-m10-modules", data.modules, "No modules reported.");
+        renderTable(
+          "ci-m10-paths",
+          ["Entry", "Paths", "Truncated"],
+          data.execution_summaries.map((p) => [p.entry, p.path_count, p.truncated ? "Yes" : "No"]),
+          "No execution-path summaries."
+        );
+        renderTable(
+          "ci-m10-routes",
+          ["Method", "Path", "Handler"],
+          data.routes.map((r) => [r.method || "—", r.path || "—", r.handler || "—"]),
+          "No routes reported."
+        );
+        renderTable(
+          "ci-m10-edges",
+          ["Caller", "Callee", "Resolution"],
+          data.call_edges.map((e) => [e.caller || "—", e.callee || "—", e.resolution || "—"]),
+          "No call-graph edges."
+        );
+        renderList("ci-m10-warnings", [...data.warnings, ...data.limitations], "No warnings.");
+        $("ci-m10-results").classList.remove("hidden");
+      }
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      $("ci-loading").classList.add("hidden");
+    }
+  }
+
+  function fillSelect(id, items, emptyLabel = "None") {
+    const sel = $(id);
+    sel.innerHTML = "";
+    if (!items.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = emptyLabel;
+      sel.appendChild(opt);
+      return;
+    }
+    for (const val of items) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = val;
+      sel.appendChild(opt);
+    }
+  }
+
+  function updateTargetDisplay() {
+    if (!verificationOptions) return;
+    const candName = $("ver-cand-cfg").value;
+    let url = verificationOptions.default_target_base_url;
+    if (candName) {
+      const match = verificationOptions.candidates.find((c) => c.candidate_name === candName);
+      if (match && match.target_base_url) url = match.target_base_url;
+    }
+    $("ver-target-display").textContent = url || "(not configured — set in featureguard.json or CandidateConfig)";
+  }
+
+  async function loadVerificationOptions() {
+    if (!projectSelected) {
+      $("ver-no-project").classList.remove("hidden");
+      $("ver-workspace").classList.add("hidden");
+      return;
+    }
+    $("ver-no-project").classList.add("hidden");
+    $("ver-workspace").classList.remove("hidden");
+    try {
+      const opts = await api("/api/verification/options");
+      verificationOptions = opts;
+      fillSelect("ver-spec", opts.specs, "No specs found");
+      fillSelect("ver-model", opts.models, "candidate_model");
+      fillSelect("ver-approval", opts.approvals, "approval");
+      fillSelect("ver-bindings", opts.bindings, "bindings");
+      const candSel = $("ver-cand-cfg");
+      candSel.innerHTML = '<option value="">Project default target</option>';
+      for (const c of opts.candidates) {
+        const opt = document.createElement("option");
+        opt.value = c.candidate_name;
+        opt.textContent = `${c.candidate_name} (${c.target_base_url || "no url"})`;
+        candSel.appendChild(opt);
+      }
+      updateTargetDisplay();
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function loadRunsList(selectRunId = null) {
+    if (!projectSelected) {
+      $("res-no-project").classList.remove("hidden");
+      $("res-workspace").classList.add("hidden");
+      return;
+    }
+    $("res-no-project").classList.add("hidden");
+    $("res-workspace").classList.remove("hidden");
+    try {
+      const data = await api("/api/runs");
+      const sel = $("res-run-select");
+      sel.innerHTML = "";
+      if (!data.runs.length) {
+        $("res-empty").classList.remove("hidden");
+        $("res-detail").classList.add("hidden");
+        return;
+      }
+      $("res-empty").classList.add("hidden");
+      for (const r of data.runs) {
+        const opt = document.createElement("option");
+        opt.value = r.run_id;
+        opt.textContent = `${r.run_id} (${r.overall_verdict})`;
+        sel.appendChild(opt);
+      }
+      const target = selectRunId && data.runs.some((r) => r.run_id === selectRunId)
+        ? selectRunId
+        : data.runs[0].run_id;
+      sel.value = target;
+      await loadRunDetail(target);
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function loadRunDetail(runId) {
+    if (!runId) return;
+    try {
+      const run = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      $("res-detail").classList.remove("hidden");
+      renderKpis("res-kpis", [
+        ["Run ID", run.run_id],
+        ["Overall M4 Verdict", run.overall_verdict],
+        ["Requirements", run.requirements.length],
+        ["M19 Sidecar", run.assertion_meta_ref ? "Linked" : "None"],
+        ["Model Approval", run.model_approval_verified ? "Verified" : "Not Verified"]
+      ]);
+
+      const container = $("res-requirements");
+      container.innerHTML = "";
+      for (const r of run.requirements) {
+        const card = document.createElement("div");
+        card.className = "card req-card";
+        const allAssertions = [...r.setup_assertions, ...r.target_assertions];
+        const rows = allAssertions
+          .map((a) => {
+            const ev = a.evidence
+              ? `${a.evidence.sequence_id}${a.evidence.step_id ? ` / ${a.evidence.step_id}` : ""} (HTTP ${a.evidence.status_code ?? "—"})`
+              : "No runtime observation";
+            const flag = a.redacted_placeholder_observed ? " [redacted]" : "";
+            return `<tr>
+              <td><code>${escapeHtml(a.assertion_id)}</code></td>
+              <td>${escapeHtml(a.claim_ref)}</td>
+              <td><span class="badge ${badgeClass(a.verdict)}">${escapeHtml(a.verdict)}</span></td>
+              <td>${escapeHtml(a.reason)}${escapeHtml(flag)}</td>
+              <td>${escapeHtml(ev)}</td>
+            </tr>`;
+          })
+          .join("");
+        const unmapped = r.unmapped_authoritative_claims.length
+          ? `<div class="helper" style="margin-top:8px;"><strong>Unmapped Authoritative Claims:</strong> ${escapeHtml(r.unmapped_authoritative_claims.join(", "))}</div>`
+          : "";
+        card.innerHTML = `
+          <h3>
+            <code>${escapeHtml(r.requirement_id)}</code>
+            <span>${escapeHtml(r.title)}</span>
+            <span class="badge ${badgeClass(r.implementation_status)}">${escapeHtml(r.implementation_status)}</span>
+            <span class="badge ${badgeClass(r.verdict)}">M4: ${escapeHtml(r.verdict)}</span>
+          </h3>
+          <div class="req-meta">${escapeHtml(r.summary || "Evaluated by M4 Independent Verification Oracle.")}</div>
+          ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Assertion</th><th>Claim</th><th>Verdict</th><th>Reason</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-inline">No executable assertions mapped for this requirement.</div>`}
+          ${unmapped}
+        `;
+        container.appendChild(card);
+      }
+
+      if (run.diagnostics && run.diagnostics.length) {
+        $("res-diagnostics-card").classList.remove("hidden");
+        renderList("res-diagnostics", run.diagnostics, "");
+      } else {
+        $("res-diagnostics-card").classList.add("hidden");
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function loadCoverageSelectors() {
+    if (!projectSelected) {
+      $("cov-no-project").classList.remove("hidden");
+      $("cov-workspace").classList.add("hidden");
+      return;
+    }
+    $("cov-no-project").classList.add("hidden");
+    $("cov-workspace").classList.remove("hidden");
+    try {
+      const [reqs, runs, sources] = await Promise.all([
+        api("/api/requirements"),
+        api("/api/runs"),
+        api("/api/code-intel/sources")
+      ]);
+      fillSelect("cov-spec", reqs.specs.map((s) => s.name), "No specs found");
+      fillSelect("cov-run", runs.runs.map((r) => r.run_id), "No runs found");
+      const srcSel = $("cov-source");
+      srcSel.innerHTML = '<option value="">None</option>';
+      for (const s of sources.sources) {
+        const opt = document.createElement("option");
+        opt.value = s.source_id;
+        opt.textContent = `${s.source_id} (${s.label})`;
+        srcSel.appendChild(opt);
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function runCoverageAnalyze() {
+    clearAlert();
+    const specName = $("cov-spec").value;
+    const runName = $("cov-run").value;
+    const sourceId = $("cov-source").value || null;
+    if (!specName || !runName) {
+      showAlert("Select both a specification and a verification run.");
+      return;
+    }
+    $("cov-loading").classList.remove("hidden");
+    $("cov-results").classList.add("hidden");
+    try {
+      const data = await api("/api/coverage/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          spec_name: specName,
+          run_name: runName,
+          source_id: sourceId
+        })
+      });
+      renderKpis("cov-kpis", [
+        ["Coverage ID", data.coverage_id],
+        ["Run ID", data.run_id],
+        ["M19 Metadata", String(data.assertion_meta_status).toUpperCase()],
+        ["Coverage Gaps", data.gaps.length]
+      ]);
+      renderKpis("cov-strength-kpis", [
+        ["STRONG", data.strength_totals.strong],
+        ["MODERATE", data.strength_totals.moderate],
+        ["WEAK", data.strength_totals.weak]
+      ]);
+      renderKpis("cov-sufficiency-kpis", [
+        ["SUFFICIENT", data.sufficiency_counts.sufficient ?? 0],
+        ["PARTIAL", data.sufficiency_counts.partial ?? 0],
+        ["INSUFFICIENT", data.sufficiency_counts.insufficient ?? 0],
+        ["UNEXERCISED", data.sufficiency_counts.unexercised ?? 0]
+      ]);
+      renderTable(
+        "cov-requirements",
+        ["Requirement", "M4 Verdict", "Status", "Sufficiency", "Assertions (S/M/W)", "Note"],
+        data.requirements.map((r) => [
+          r.requirement_id,
+          String(r.m4_verdict).toUpperCase(),
+          r.m4_implementation_status,
+          String(r.evidence_sufficiency).toUpperCase(),
+          `${r.strong_assertion_count} / ${r.moderate_assertion_count} / ${r.weak_assertion_count}`,
+          r.advisory_note || "—"
+        ]),
+        "No requirements found in coverage matrix."
+      );
+      renderTable(
+        "cov-gaps",
+        ["Gap ID", "Certainty", "Category", "Requirement", "Explanation"],
+        data.gaps.map((g) => [
+          g.gap_id,
+          String(g.certainty).toUpperCase(),
+          g.kind,
+          g.requirement_id || "—",
+          g.description
+        ]),
+        "No coverage gaps identified."
+      );
+      renderList(
+        "cov-warnings",
+        [
+          `M19 Assertion Metadata Status: ${String(data.assertion_meta_status).toUpperCase()}`,
+          ...data.warnings
+        ],
+        "No warnings."
+      );
+      $("cov-results").classList.remove("hidden");
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      $("cov-loading").classList.add("hidden");
+    }
+  }
+
+  async function loadReportsPage() {
+    if (!projectSelected) {
+      $("rep-no-project").classList.remove("hidden");
+      $("rep-workspace").classList.add("hidden");
+      return;
+    }
+    $("rep-no-project").classList.add("hidden");
+    $("rep-workspace").classList.remove("hidden");
+    try {
+      const [runs, reps] = await Promise.all([
+        api("/api/runs"),
+        api("/api/reports")
+      ]);
+      fillSelect("rep-run", runs.runs.map((r) => r.run_id), "No runs found");
+      if (!reps.reports.length) {
+        $("rep-list-empty").classList.remove("hidden");
+        $("rep-list-table").innerHTML = "";
+        return;
+      }
+      $("rep-list-empty").classList.add("hidden");
+      const rows = reps.reports
+        .map(
+          (r) => `<tr>
+            <td><code>${escapeHtml(r.filename)}</code></td>
+            <td><span class="badge info">${escapeHtml(r.format)}</span></td>
+            <td><a class="btn secondary" href="/api/reports/download/${encodeURIComponent(r.filename)}" download>Download</a></td>
+          </tr>`
+        )
+        .join("");
+      $("rep-list-table").innerHTML = `<table class="data-table"><thead><tr><th>Filename</th><th>Format</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
+  async function generateReport() {
+    clearAlert();
+    const runName = $("rep-run").value;
+    const fmt = $("rep-format").value;
+    if (!runName) {
+      showAlert("Select a verification run first.");
+      return;
+    }
+    $("rep-loading").classList.remove("hidden");
+    $("rep-preview-card").classList.add("hidden");
+    try {
+      const data = await api("/api/reports/generate", {
+        method: "POST",
+        body: JSON.stringify({ run_name: runName, format: fmt, overwrite: true })
+      });
+      $("rep-preview-title").textContent = `Preview: ${data.filename}`;
+      $("rep-download-link").href = data.download_url;
+      $("rep-download-link").setAttribute("download", data.filename);
+      renderKpis("rep-meta-kpis", [
+        ["Run ID", data.run_id],
+        ["Spec ID", data.spec_id || "—"],
+        ["M4 Verdict", data.overall_verdict],
+        ["Format", data.format.toUpperCase()]
+      ]);
+      // Render strictly as plain text (never executable HTML)
+      $("rep-preview-text").textContent = data.preview_text;
+      $("rep-preview-card").classList.remove("hidden");
+      showAlert(`Generated '${data.filename}'.`, "success");
+      await loadReportsPage();
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      $("rep-loading").classList.add("hidden");
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => setPage(btn.dataset.page));
+  });
+  document.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => setPage(btn.dataset.goto));
+  });
+  $("refresh-btn").addEventListener("click", () => setPage(currentPage));
+  $("spec-select").addEventListener("change", (e) => loadRequirementSpec(e.target.value));
+
+  $("open-project-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    try {
+      const proj = await api("/api/projects/open", {
+        method: "POST",
+        body: JSON.stringify({ path: $("open-path").value })
+      });
+      projectSelected = true;
+      renderProjectDetail(proj);
+      showAlert(`Opened workspace '${proj.project_name}'.`, "success");
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  $("create-project-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    try {
+      const proj = await api("/api/projects/create", {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("create-name").value,
+          path: $("create-path").value
+        })
+      });
+      projectSelected = true;
+      renderProjectDetail(proj);
+      showAlert(`Created workspace '${proj.project_name}'.`, "success");
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  $("ci-run-m5").addEventListener("click", () => runCodeIntel("inspect"));
+  $("ci-run-m10").addEventListener("click", () => runCodeIntel("deep"));
+  $("cov-analyze-btn").addEventListener("click", runCoverageAnalyze);
+  $("rep-generate-btn").addEventListener("click", generateReport);
+  $("ver-cand-cfg").addEventListener("change", updateTargetDisplay);
+  $("ver-explicit-confirm").addEventListener("change", (e) => {
+    $("ver-run-btn").disabled = !e.target.checked;
+  });
+  $("res-run-select").addEventListener("change", (e) => loadRunDetail(e.target.value));
+  $("ver-view-results-btn").addEventListener("click", () => {
+    setPage("results");
+    if (lastCreatedRunId) loadRunsList(lastCreatedRunId);
+  });
+
+  $("ver-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    if (!$("ver-explicit-confirm").checked) {
+      showAlert("Explicit confirmation is required before executing M2 verification.");
+      return;
+    }
+    $("ver-loading").classList.remove("hidden");
+    $("ver-success").classList.add("hidden");
+    try {
+      const res = await api("/api/verification/run", {
+        method: "POST",
+        body: JSON.stringify({
+          spec_name: $("ver-spec").value,
+          candidate_name: $("ver-model").value || "candidate_model",
+          approval_name: $("ver-approval").value || "approval",
+          bindings_name: $("ver-bindings").value || null,
+          candidate_config_name: $("ver-cand-cfg").value || null,
+          run_name: $("ver-run-name").value.trim() || null,
+          setup_authorized: $("ver-setup-auth").checked,
+          explicit_confirm: true
+        })
+      });
+      lastCreatedRunId = res.run_id;
+      $("ver-success-msg").textContent = `Run '${res.run_id}' completed with M4 overall verdict: ${res.overall_verdict}.`;
+      $("ver-success").classList.remove("hidden");
+      showAlert(`Verification run '${res.run_id}' saved.`, "success");
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      $("ver-loading").classList.add("hidden");
+    }
+  });
+
+  loadHealth();
+  loadOverview();
+})();

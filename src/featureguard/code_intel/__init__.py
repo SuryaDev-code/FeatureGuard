@@ -14,6 +14,12 @@ from featureguard.code_intel.call_graph import (
     ResolutionClassification,
     build_call_graph,
 )
+from featureguard.code_intel.diagnostic_summary import (
+    DiagnosticAggregationSummary,
+    DiagnosticGroup,
+    aggregate_stage_diagnostics,
+    classify_unresolved_call_syntax,
+)
 from featureguard.code_intel.config import (
     CallGraphLimits,
     DataFlowLimits,
@@ -119,6 +125,10 @@ __all__ = [
     "ASTExtractionResult",
     "CALL_GRAPH_VERSION",
     "CallGraph",
+    "DiagnosticAggregationSummary",
+    "DiagnosticGroup",
+    "aggregate_stage_diagnostics",
+    "classify_unresolved_call_syntax",
     "CallGraphDiagnostic",
     "CallGraphEdge",
     "CallGraphLimits",

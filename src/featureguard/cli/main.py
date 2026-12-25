@@ -25,6 +25,7 @@ from featureguard.cli.commands import (
     handle_code_inspect,
     handle_code_trace,
     handle_coverage_analyze,
+    handle_dashboard,
     handle_config_init,
     handle_config_show,
     handle_config_validate,
@@ -487,6 +488,19 @@ def main(
                 return handle_coverage_analyze(args, coverage_service=cov_svc, output=output, cwd=cwd)
             output.error("Missing coverage subcommand. Expected 'analyze'.")
             return int(ExitCode.INVALID_USAGE)
+        if args.command == "dashboard":
+            return handle_dashboard(
+                args,
+                project_service=proj_svc,
+                requirement_service=req_svc,
+                verification_service=ver_svc,
+                code_intel_service=code_svc,
+                candidate_service=cand_svc,
+                coverage_service=cov_svc,
+                report_service=rep_svc,
+                output=output,
+                cwd=cwd,
+            )
 
         parser.print_help(file=stdout)
         return int(ExitCode.INVALID_USAGE)

@@ -1,0 +1,44 @@
+﻿=== SpecTrace ESC-1.2 Environment Snapshot ===
+Timestamp: 2026-12-25T09:24:10.2949285+05:30
+OS: Microsoft Windows NT 10.0.26300.0
+Python: Python 3.14.3
+FeatureGuard CLI: featureguard 0.2.0rc1
+Git Branch: master
+Git HEAD: e4436146cf9bd00274dc85b00557b19f123189fd
+
+--- pip list ---
+Package           Version
+----------------- ----------
+annotated-doc     0.0.7
+annotated-types   0.8.0
+anyio             4.16.0
+certifi           2026.11.20
+click             8.5.1
+fastapi           0.168.4
+featureguard      0.2.0rc1
+h11               0.16.0
+httpcore          1.0.9
+httpx             0.29.0
+idna              3.22
+opentelemetry-api 1.46.2
+pip               25.3
+pydantic          2.14.4
+pydantic_core     2.50.5
+starlette         1.11.2
+typing_extensions 4.16.0
+typing-inspection 0.4.5
+uvicorn           0.58.0
+
+
+--- Editable install check ---
+Name: featureguard
+Version: 0.2.0rc1
+Summary: An independent AI-powered framework for requirement traceability, adversarial testing, and stateful functional verification of AI-generated software.
+Home-page: https://github.com/SuryaDev-code/FeatureGuard
+Author: 
+Author-email: 
+License: 
+Location: C:\Users\write\AppData\Local\Temp\spectrace_esc12_venv\Lib\site-packages
+Requires: fastapi, httpcore, httpx, pydantic, uvicorn
+Required-by: 
+

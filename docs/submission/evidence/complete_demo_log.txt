@@ -1,0 +1,206 @@
+=== SpecTrace ESC-1.2 Live Demo: complete ===
+CLI: C:\Users\write\AppData\Local\Temp\spectrace_esc12_venv\Scripts\featureguard.exe
+Workspace: C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete
+
+--- 1. Project Initialization ---
+> featureguard init StudentDemo_complete --path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete --description ESC-1.2 complete demo
+
+=== Project Initialized ===
+[OK] Created FeatureGuard project 'StudentDemo_complete'.
+  Project ID: proj-studentdemo_complete-0e327285
+  Location: C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete
+  Schema Version: 1.0
+  Compatibility Version (Schema): 0.1.0
+  Description: ESC-1.2 complete demo
+[INFO] Verify workspace and local environment.
+[NEXT] Run: featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete doctor
+[INFO] Analyze a UTF-8 requirements file once prepared.
+[NEXT] Run: featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete requirements analyze --file <reqs.txt>
+[Exit code: 0]
+
+--- 1b. Project Info ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete project info
+
+=== Project Information ===
+  Project Name: StudentDemo_complete
+  Project ID: proj-studentdemo_complete-0e327285
+  Project Version (Schema): 1.0
+  Compatibility Version (Schema): 0.1.0
+  Location: C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete
+
+=== Required Directories ===
+[OK] requirements: present
+[OK] models: present
+[OK] approvals: present
+[OK] bindings: present
+[OK] runs: present
+[OK] reports: present
+[OK] artifacts: present
+
+=== Configuration (Secret-Safe) ===
+  Provider: ollama
+  Model: qwen3.5:4b
+  Ollama URL: http://127.0.0.1:11434
+  Target Base URL: (not set)
+  Allow Loopback: True
+  Allow Private Network: False
+  Report Directory: reports
+  Log Level: INFO
+[Exit code: 0]
+
+--- 1c. Project Validate ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete project validate
+
+=== Project Validation ===
+[OK] Project workspace is valid.
+  Project ID: proj-studentdemo_complete-0e327285
+  Schema Version: 1.0
+[Exit code: 0]
+
+--- 3a. M5 Static Code Inspection ---
+> featureguard code inspect --source examples\student_management\complete\app
+
+=== Advisory Code Intelligence Inspection (M5) ===
+[INFO] ADVISORY ONLY: Static AST/route analysis does not execute candidate code or establish M4 verdicts.
+  Analysis ID: CI-cd567e897b21
+  Source Label: app
+  Saved Artifact: (unsaved)
+  Files Scanned: 4
+  Routes Discovered: 0 (total=0)
+  Symbols Discovered: 27
+  Schemas Discovered: 7
+  Import Dependencies: 7
+  Truncated by Limits: False
+  Snapshot Consistent: True
+[INFO] Analysis was not saved; pass --save-as <name> in a workspace to inspect trace/evidence/export later.
+[Exit code: 0]
+
+--- 3b. M10 Deep Code Analysis ---
+> featureguard code analyze --deep --source examples\student_management\complete\app
+
+=== Advisory Deep Code Intelligence Report ===
+  Pipeline Fingerprint: aa20bf24ca7052f033a6069d85ef033d156ae6015f2c34124996729d128ee033
+  Modules: 4
+  Symbols: 31
+  Routes: 7
+  Call Graph Edges: 59
+  Data-Flow Nodes / Edges: 334 / 315
+  Execution-Path Summaries / Paths: 9 / 35
+  Complete: False
+  Truncated: False
+[WARN] Deep analysis is incomplete; partial structural evidence returned.
+[Exit code: 0]
+
+--- 4. M2 Controlled HTTP Execution & 5. M4 Oracle Evaluation (http://127.0.0.1:56527) ---
+Candidate server healthy at http://127.0.0.1:56527/health
+M2 Executed Steps: 8 | Status Codes: [201, 200, 201, 422, 200, 200, 204, 404]
+M4 Evaluated Requirements: 4
+  REQ-001: Status=implemented
+  REQ-002: Status=implemented
+  REQ-003: Status=implemented
+  REQ-004: Status=implemented
+M19 Sidecar: persisted (demo_complete_01.54d354ba9e27.assertion_meta.json, sha256=54d354ba9e27...)
+RunRecord persisted: demo_complete_01
+
+--- 5b. Runs List (Fresh CLI Process) ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete runs list
+
+=== Verification Runs ===
+[OK] demo_complete_01 (workflow_id=wf_demo_complete_01) | spec=SPEC-EX-COMP | candidate=student_complete | status=completed | verdict=pass | at=2026-12-25T03:59:40.254461+00:00
+[Exit code: 0]
+
+--- 5c. Runs Show (Fresh CLI Process) ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete runs show demo_complete_01
+
+=== Run Details: wf_demo_complete_01 ===
+  Project ID: proj-studentdemo_complete-0e327285
+  Recorded At: 2026-12-25T03:59:40.254461+00:00
+  Specification ID: SPEC-EX-COMP
+  Candidate: student_complete (v1)
+  Workflow Status: completed
+  Model Approval Verified: False
+
+=== AUTHORITATIVE VERIFICATION RESULTS (M4) ===
+  Report ID: report-dbbc1c8a458a
+  Overall Verdict: pass
+[OK] REQ-001: IMPLEMENTED (M4 verdict=pass)
+  Explanation: Evaluated runtime evidence supports REQ-001: 2 assertion(s) passed; no unmet assertions recorded. This reflects only the executed test scenarios and does not claim universal correctness.
+  Assertions: passed=2, failed=0, unverified=0 (total=2)
+  Passed Evidence: A-1 (expected_outcomes[0]): Observed HTTP status 201 matched expected 201. [seq=SEQ-COMP, step=S1-REG, http=201, error=Expected status 200, got 201.]
+  Passed Evidence: A-2 (expected_outcomes[1]): Observed HTTP status 200 matched expected 200. [seq=SEQ-COMP, step=S2-LOG, http=200]
+  Investigate: Review the exported report for scenario and assertion coverage scope.
+[OK] REQ-002: IMPLEMENTED (M4 verdict=pass)
+  Explanation: Evaluated runtime evidence supports REQ-002: 2 assertion(s) passed; no unmet assertions recorded. This reflects only the executed test scenarios and does not claim universal correctness.
+  Assertions: passed=2, failed=0, unverified=0 (total=2)
+  Passed Evidence: A-3 (expected_outcomes[0]): Observed HTTP status 201 matched expected 201. [seq=SEQ-COMP, step=S3-CRT, http=201, error=Expected status 200, got 201.]
+  Passed Evidence: A-4 (expected_outcomes[1]): Observed HTTP status 422 matched expected 422. [seq=SEQ-COMP, step=S4-BAD, http=422, error=Expected status 200, got 422.]
+  Investigate: Review the exported report for scenario and assertion coverage scope.
+[OK] REQ-003: IMPLEMENTED (M4 verdict=pass)
+  Explanation: Evaluated runtime evidence supports REQ-003: 2 assertion(s) passed; no unmet assertions recorded. This reflects only the executed test scenarios and does not claim universal correctness.
+  Assertions: passed=2, failed=0, unverified=0 (total=2)
+  Passed Evidence: A-5 (expected_outcomes[0]): Observed HTTP status 200 matched expected 200. [seq=SEQ-COMP, step=S5-GET, http=200]
+  Passed Evidence: A-6 (expected_outcomes[1]): JSON field '$.name' matched expected value. [seq=SEQ-COMP, step=S6-PUT, http=200]
+  Investigate: Review the exported report for scenario and assertion coverage scope.
+[OK] REQ-004: IMPLEMENTED (M4 verdict=pass)
+  Explanation: Evaluated runtime evidence supports REQ-004: 2 assertion(s) passed; no unmet assertions recorded. This reflects only the executed test scenarios and does not claim universal correctness.
+  Assertions: passed=2, failed=0, unverified=0 (total=2)
+  Passed Evidence: A-7 (expected_outcomes[0]): Observed HTTP status 204 matched expected 204. [seq=SEQ-COMP, step=S7-DEL, http=204, error=Expected status 200, got 204.]
+  Passed Evidence: A-8 (expected_outcomes[1]): Observed HTTP status 404 matched expected 404. [seq=SEQ-COMP, step=S8-GET-AFTER-DEL, http=404, error=Expected status 200, got 404.]
+  Investigate: Review the exported report for scenario and assertion coverage scope.
+
+=== Run Limitations ===
+[WARN] Model approval was missing, rejected, or invalid for this run.
+
+=== Verdict Definitions (M4 Authority) ===
+  IMPLEMENTED: Evaluated M4 assertions passed against observed runtime HTTP responses (does not claim universal correctness outside tested scenarios).
+  PARTIALLY_IMPLEMENTED: Some expected behavior was verified, while at least one assertion failed or lacked sufficient runtime evidence.
+  MISSING: Executable runtime verification observed concrete M4 assertion failures indicating expected behavior was not satisfied.
+  UNVERIFIED: Available evidence is insufficient to determine whether the behavior is implemented (UNVERIFIED does NOT mean MISSING).
+
+=== AI-GENERATED EXPLANATION (Non-Authoritative) ===
+[INFO] No explanation recorded.
+
+=== Available Report Artifacts ===
+[INFO] No exported reports found for this run.
+[Exit code: 0]
+
+--- 6 & 7. M18 Coverage + M19 Sidecar Reload (Fresh CLI Process) ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete coverage analyze --spec complete_spec --run demo_complete_01 --source examples\student_management\complete\app
+
+=== Verification Coverage Analysis: cov-3d7421e4729d (Advisory Only) ===
+  Spec ID: SPEC-EX-COMP
+  Run ID: none
+  Assertion Metadata: LOADED
+
+=== Requirements (4) ===
+  REQ-001: M4 VERDICT: PASS (implemented) | M18 SUFFICIENCY: SUFFICIENT | strengths(w=2, m=0, s=0)
+[INFO]   All authoritative claims exercised with passing non-redacted runtime evidence.
+  REQ-002: M4 VERDICT: PASS (implemented) | M18 SUFFICIENCY: SUFFICIENT | strengths(w=2, m=0, s=0)
+[INFO]   All authoritative claims exercised with passing non-redacted runtime evidence.
+  REQ-003: M4 VERDICT: PASS (implemented) | M18 SUFFICIENCY: SUFFICIENT | strengths(w=1, m=0, s=1)
+[INFO]   All authoritative claims exercised with passing non-redacted runtime evidence.
+  REQ-004: M4 VERDICT: PASS (implemented) | M18 SUFFICIENCY: SUFFICIENT | strengths(w=2, m=0, s=0)
+[INFO]   All authoritative claims exercised with passing non-redacted runtime evidence.
+
+=== Coverage Gaps (0) ===
+
+=== Warnings / Unavailable Artifacts ===
+[WARN] Raw ExecutionTrace records are not persisted separately; scenario execution uses VerificationReport.trace_sequence_ids.
+[Exit code: 0]
+
+--- 8a. Report Export (JSON) ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete report export demo_complete_01 --format json
+
+=== Report Exported ===
+[OK] Exported json report for 'demo_complete_01'.
+  Output Path: C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete\reports\demo_complete_01_report.json
+[Exit code: 0]
+
+--- 8b. Report Export (Markdown) ---
+> featureguard --project-path C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete report export demo_complete_01 --format markdown
+
+=== Report Exported ===
+[OK] Exported markdown report for 'demo_complete_01'.
+  Output Path: C:\Users\write\AppData\Local\Temp\spectrace_esc12_demo\complete\reports\demo_complete_01_report.md
+[Exit code: 0]
+

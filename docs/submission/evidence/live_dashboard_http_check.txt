@@ -1,0 +1,23 @@
+=== SpecTrace ESC-1.4 Live Dashboard HTTP Verification ===
+Target: http://127.0.0.1:8765
+GET / -> 200 (20118 bytes, nosniff=nosniff)
+GET /static/styles.css -> 200 (7345 bytes, nosniff=nosniff)
+GET /static/app.js -> 200 (30165 bytes, nosniff=nosniff)
+GET /api/health -> product=SpecTrace, version=0.2.0rc1, mode=local_loopback_only
+GET /api/overview (complete) -> selected=True, specs=1, runs=1
+GET /api/requirements/complete_spec -> 4 requirements
+GET /api/code-intel/sources -> ['complete', 'imperfect']
+POST /api/code-intel/inspect (complete) -> files=4, routes=0, symbols=27, schemas=7, advisory=True
+POST /api/code-intel/deep (complete) -> modules=4, routes=7, call_edges=59, complete=False, truncated=False
+GET /api/verification/options -> requires_explicit_confirmation=True
+POST /api/verification/run (explicit_confirm=False) -> 400 (blocked)
+GET /api/runs/demo_complete_01 -> overall=pass, reqs=[('REQ-001', 'implemented'), ('REQ-002', 'implemented'), ('REQ-003', 'implemented'), ('REQ-004', 'implemented')]
+POST /api/coverage/analyze (complete) -> m19=loaded, strengths={'strong': 1, 'moderate': 0, 'weak': 7}, sufficiency={'sufficient': 4, 'partial': 0, 'insufficient': 0, 'unexercised': 0}, gaps=0
+POST /api/reports/generate (markdown) -> demo_complete_01_report.md, dl_status=200, ct=text/markdown; charset=utf-8, len=3168
+POST /api/reports/generate (json) -> demo_complete_01_report.json, dl_status=200, ct=application/json, len=17079
+POST /api/projects/open (imperfect) -> StudentMgmt_imperfect
+GET /api/runs/demo_imperfect_01 -> overall=fail, reqs=[('REQ-001', 'implemented'), ('REQ-002', 'partially_implemented'), ('REQ-003', 'partially_implemented'), ('REQ-004', 'unverified')]
+POST /api/coverage/analyze (imperfect) -> m19=loaded, strengths={'strong': 0, 'moderate': 0, 'weak': 5}, sufficiency={'sufficient': 1, 'partial': 2, 'insufficient': 0, 'unexercised': 1}, gaps=2
+Security missing CSRF -> 403
+Security non-loopback Origin -> 403
+Security traversal download -> 404

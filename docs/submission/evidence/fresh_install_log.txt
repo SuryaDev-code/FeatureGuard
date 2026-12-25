@@ -1,0 +1,194 @@
+﻿=== SpecTrace ESC-1.2 Fresh Installation Log ===
+Timestamp: 2026-12-25T09:23:34.6669684+05:30
+Base Python: C:\Users\write\AppData\Local\Python\bin\python.exe
+Venv: C:\Users\write\AppData\Local\Temp\spectrace_esc12_venv
+
+--- Building wheel into C:\Users\write\AppData\Local\Temp\spectrace_esc12_wheel ---
+Processing c:\users\write\onedrive\downloads\mywork\featureguard
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: featureguard
+  Building wheel for featureguard (pyproject.toml): started
+  Building wheel for featureguard (pyproject.toml): finished with status 'done'
+  Created wheel for featureguard: filename=featureguard-0.2.0rc1-py3-none-any.whl size=479279 sha256=f8ff1f4b35a8785df506e621073dd08b2c110e9ceeda8df13a456fd719ed7467
+  Stored in directory: C:\Users\write\AppData\Local\Temp\pip-ephem-wheel-cache-dwt41_bm\wheels\a0\63\2a\48b2eb5ca97fe55c67e2e61e892fa35b2619869864c68661dd
+Successfully built featureguard
+python.exe : 
+At line:18 char:13
++ $buildOut = & $py -m pip wheel --no-deps --wheel-dir $whlDir . 2>&1 | ...
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[notice] A new release of pip is available: 25.3 -> 26.3.1
+[notice] To update, run: C:\Users\write\AppData\Local\Temp\spectrace_esc12_venv\Scripts\python.exe -m pip install 
+--upgrade pip
+
+Build exit code: 0
+Built wheel: featureguard-0.2.0rc1-py3-none-any.whl (479279 bytes)
+
+--- Installing wheel (non-editable) ---
+Processing c:\users\write\appdata\local\temp\spectrace_esc12_wheel\featureguard-0.2.0rc1-py3-none-any.whl
+Collecting fastapi>=0.166.0 (from featureguard==0.2.0rc1)
+  Downloading fastapi-0.168.4-py3-none-any.whl.metadata (27 kB)
+Collecting httpcore>=1.0.9 (from featureguard==0.2.0rc1)
+  Using cached httpcore-1.0.9-py3-none-any.whl.metadata (21 kB)
+Collecting httpx>=0.29.0 (from featureguard==0.2.0rc1)
+  Using cached httpx-0.29.0-py3-none-any.whl.metadata (7.1 kB)
+Collecting pydantic<3.0,>=2.14.4 (from featureguard==0.2.0rc1)
+  Using cached pydantic-2.14.4-py3-none-any.whl.metadata (143 kB)
+Collecting uvicorn>=0.56.0 (from featureguard==0.2.0rc1)
+  Using cached uvicorn-0.58.0-py3-none-any.whl.metadata (6.8 kB)
+Collecting annotated-types>=0.6.0 (from pydantic<3.0,>=2.14.4->featureguard==0.2.0rc1)
+  Using cached annotated_types-0.8.0-py3-none-any.whl.metadata (15 kB)
+Collecting pydantic-core==2.50.5 (from pydantic<3.0,>=2.14.4->featureguard==0.2.0rc1)
+  Using cached pydantic_core-2.50.5-cp314-cp314-win_amd64.whl.metadata (6.7 kB)
+Collecting typing-extensions>=4.16.0 (from pydantic<3.0,>=2.14.4->featureguard==0.2.0rc1)
+  Using cached typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+Collecting typing-inspection>=0.4.4 (from pydantic<3.0,>=2.14.4->featureguard==0.2.0rc1)
+  Using cached typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)
+Collecting starlette>=1.6.0 (from fastapi>=0.166.0->featureguard==0.2.0rc1)
+  Using cached starlette-1.11.2-py3-none-any.whl.metadata (6.8 kB)
+Collecting anyio>=4.1.0 (from fastapi>=0.166.0->featureguard==0.2.0rc1)
+  Using cached anyio-4.16.0-py3-none-any.whl.metadata (4.7 kB)
+Collecting annotated-doc>=0.0.2 (from fastapi>=0.166.0->featureguard==0.2.0rc1)
+  Using cached annotated_doc-0.0.7-py3-none-any.whl.metadata (6.4 kB)
+Collecting opentelemetry-api>=1.44.0 (from fastapi>=0.166.0->featureguard==0.2.0rc1)
+  Using cached opentelemetry_api-1.46.2-py3-none-any.whl.metadata (1.5 kB)
+Collecting idna>=2.8 (from anyio>=4.1.0->fastapi>=0.166.0->featureguard==0.2.0rc1)
+  Using cached idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+Collecting certifi (from httpcore>=1.0.9->featureguard==0.2.0rc1)
+  Using cached certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Collecting h11>=0.16 (from httpcore>=1.0.9->featureguard==0.2.0rc1)
+  Using cached h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+Collecting click>=7.0 (from uvicorn>=0.56.0->featureguard==0.2.0rc1)
+  Using cached click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+Using cached pydantic-2.14.4-py3-none-any.whl (494 kB)
+Using cached pydantic_core-2.50.5-cp314-cp314-win_amd64.whl (2.3 MB)
+Using cached annotated_types-0.8.0-py3-none-any.whl (13 kB)
+Downloading fastapi-0.168.4-py3-none-any.whl (165 kB)
+Using cached annotated_doc-0.0.7-py3-none-any.whl (5.3 kB)
+Using cached anyio-4.16.0-py3-none-any.whl (134 kB)
+Using cached httpcore-1.0.9-py3-none-any.whl (78 kB)
+Using cached h11-0.16.0-py3-none-any.whl (37 kB)
+Using cached httpx-0.29.0-py3-none-any.whl (73 kB)
+Using cached idna-3.22-py3-none-any.whl (70 kB)
+Using cached opentelemetry_api-1.46.2-py3-none-any.whl (66 kB)
+Using cached starlette-1.11.2-py3-none-any.whl (81 kB)
+Using cached typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+Using cached typing_inspection-0.4.5-py3-none-any.whl (14 kB)
+Using cached uvicorn-0.58.0-py3-none-any.whl (89 kB)
+Using cached click-8.5.1-py3-none-any.whl (126 kB)
+Using cached certifi-2026.11.20-py3-none-any.whl (127 kB)
+Installing collected packages: typing-extensions, idna, h11, click, certifi, annotated-types, annotated-doc, uvicorn, typing-inspection, pydantic-core, opentelemetry-api, httpcore, anyio, starlette, pydantic, httpx, fastapi, featureguard
+
+Successfully installed annotated-doc-0.0.7 annotated-types-0.8.0 anyio-4.16.0 certifi-2026.11.20 click-8.5.1 fastapi-0.168.4 featureguard-0.2.0rc1 h11-0.16.0 httpcore-1.0.9 httpx-0.29.0 idna-3.22 opentelemetry-api-1.46.2 pydantic-2.14.4 pydantic-core-2.50.5 starlette-1.11.2 typing-extensions-4.16.0 typing-inspection-0.4.5 uvicorn-0.58.0
+python.exe : 
+At line:32 char:12
++ $instOut = & $py -m pip install $whl.FullName 2>&1 | Out-String
++            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[notice] A new release of pip is available: 25.3 -> 26.3.1
+[notice] To update, run: C:\Users\write\AppData\Local\Temp\spectrace_esc12_venv\Scripts\python.exe -m pip install 
+--upgrade pip
+
+Install exit code: 0
+
+--- CLI Startup & Help Verification ---
+> featureguard --version
+featureguard 0.2.0rc1
+
+Exit code: 0
+> featureguard doctor
+
+=== Runtime ===
+[OK] Python 3.14.3
+
+=== FeatureGuard Installation / Version ===
+  Compatibility Version (Schema): 0.1.0
+  Schema (domain): 1.0
+  Schema (project): 1.0
+
+=== Project Workspace ===
+[INFO] No project workspace selected.
+
+=== Configuration ===
+[OK] provider=ollama, log_level=INFO
+
+=== Provider Health ===
+[INFO] Optional provider check skipped (pass --check-provider to inspect).
+
+=== Warnings and Errors ===
+[OK] No warnings or errors.
+
+Exit code: 0
+> featureguard --help
+usage: featureguard [-h] [--version] [--project-path GLOBAL_PROJECT_PATH]
+                    [--json]
+                    COMMAND ...
+
+FeatureGuard independent verification CLI.
+Derives expected behaviour from natural-language requirements (M3),
+models stateful transitions with explicit human approval (M6/M7),
+and verifies running REST applications via the Independent Oracle (M4).
+
+Typical workflow (run only the steps your workflow needs):
+  1. Initialize workspace:      featureguard init <name>
+  2. Check environment:         featureguard doctor [--check-provider]
+  3. Analyze & review reqs:     featureguard requirements analyze / review
+  4. Generate & approve model:  featureguard model generate --ai / approve
+  5. Prepare ActionBindings:    featureguard bindings init / import
+  6. Execute verification:      featureguard verify --target http://127.0.0.1:8000
+  7. Inspect & export results:  featureguard runs show <id> / report export <id>
+
+positional arguments:
+  COMMAND
+    init                Initialize a new FeatureGuard project workspace.
+    project             Inspect or validate a FeatureGuard project workspace.
+    doctor              Run runtime, project, configuration, and optional
+                        provider diagnostics.
+    requirements        Analyze, inspect, and clarify requirement
+                        specifications.
+    model               Generate, inspect, and approve StateFlow models.
+    verify              Execute end-to-end verification using an approved
+                        candidate model.
+    runs                List and inspect persisted verification runs.
+    report              Export sanitized verification reports.
+    bindings            Initialize, import, and inspect user-authored
+                        ActionBindings and InitialStateSetup.
+    config              Inspect, initialize, and validate FeatureGuard
+                        configuration.
+    code                Run strictly advisory static Code Intelligence (M5)
+                        against Python source code.
+    candidate           Manage secret-free candidate configuration profiles.
+    diagnose            Capture, localize, generate workflows, prepare
+                        reproductions, and compare failures (M11).
+    knowledge           Inspect, search, promote, and manage advisory
+                        knowledge (M16).
+    coverage            Analyze M18 verification coverage, assertion strength,
+                        and evidence sufficiency (advisory).
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+  --project-path GLOBAL_PROJECT_PATH
+                        Path to a FeatureGuard project directory (defaults to
+                        ./featureguard.json if present).
+  --json                Emit machine-readable JSON output instead of formatted
+                        terminal text.
+
+Examples:
+  featureguard init OrdersDemo --path .\OrdersDemo
+  featureguard --project-path .\OrdersDemo doctor --check-provider
+  featureguard --project-path .\OrdersDemo requirements analyze --file .\reqs.txt
+  featureguard --project-path .\OrdersDemo verify --target http://127.0.0.1:8000
+
+Run 'featureguard <command> --help' for subcommands, prerequisites, and examples.
+
+Exit code: 0

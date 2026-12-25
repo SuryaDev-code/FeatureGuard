@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SpecTrace — Local Verification Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">ST</div>
+        <div>
+          <div class="brand-name">SpecTrace</div>
+          <div class="brand-sub">Independent Verification</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Dashboard sections">
+        <button class="nav-item active" data-page="overview">Overview</button>
+        <button class="nav-item" data-page="projects">Projects</button>
+        <button class="nav-item" data-page="requirements">Requirements</button>
+        <button class="nav-item" data-page="code-intel">Code Intelligence</button>
+        <button class="nav-item" data-page="verification">Verification (M2)</button>
+        <button class="nav-item" data-page="results">Results (M4)</button>
+        <button class="nav-item" data-page="coverage">Coverage (M18/M19)</button>
+        <button class="nav-item" data-page="reports">Reports</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="health-status" class="health-chip">Connecting…</div>
+        <div class="meta-note">Loopback only • M4 sole verdict authority</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Overview</h1>
+          <p id="active-project-label" class="subtitle">No project workspace selected</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-btn" class="btn secondary" type="button">Refresh</button>
+        </div>
+      </header>
+
+      <div id="alert-box" class="alert hidden" role="alert"></div>
+
+      <section id="page-overview" class="page active">
+        <div id="overview-empty" class="empty-card">
+          <h2>Welcome to SpecTrace</h2>
+          <p>Open an existing project workspace or create a new one from the <strong>Projects</strong> page to view requirements and verification history.</p>
+          <button class="btn primary" type="button" data-goto="projects">Open or Create Project</button>
+        </div>
+
+        <div id="overview-content" class="hidden">
+          <div class="kpi-grid">
+            <div class="card kpi">
+              <div class="kpi-label">Project</div>
+              <div id="kpi-project-name" class="kpi-value small">—</div>
+            </div>
+            <div class="card kpi">
+              <div class="kpi-label">Requirement Specs</div>
+              <div id="kpi-specs" class="kpi-value">0</div>
+            </div>
+            <div class="card kpi">
+              <div class="kpi-label">Verification Runs</div>
+              <div id="kpi-runs" class="kpi-value">0</div>
+            </div>
+            <div class="card kpi">
+              <div class="kpi-label">Verdict Authority</div>
+              <div class="kpi-value small">M4 Oracle</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Recent Verification Runs</h2>
+              <span class="badge info">Persisted M4 Records</span>
+            </div>
+            <div id="runs-empty" class="empty-inline hidden">No verification runs recorded in this workspace yet.</div>
+            <div class="table-wrap">
+              <table id="runs-table" class="data-table">
+                <thead>
+                  <tr>
+                    <th>Run ID</th>
+                    <th>Spec ID</th>
+                    <th>Workflow Status</th>
+                    <th>M4 Verdict</th>
+                    <th>M19 Sidecar</th>
+                  </tr>
+                </thead>
+                <tbody id="runs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-projects" class="page">
+        <div class="two-col">
+          <div class="card">
+            <h2>Open Existing Project</h2>
+            <p class="helper">Provide the local directory path containing a valid <code>featureguard.json</code> workspace manifest.</p>
+            <form id="open-project-form" class="form">
+              <label for="open-path">Workspace Path</label>
+              <input id="open-path" type="text" placeholder="C:\Projects\StudentDemo" required />
+              <button class="btn primary" type="submit">Open Project</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Create New Project</h2>
+            <p class="helper">Initializes a new isolated SpecTrace workspace using <code>ProjectService.create_project</code>.</p>
+            <form id="create-project-form" class="form">
+              <label for="create-name">Project Name</label>
+              <input id="create-name" type="text" placeholder="StudentMgmtDemo" required />
+              <label for="create-path">Target Directory Path</label>
+              <input id="create-path" type="text" placeholder="C:\Projects\StudentMgmtDemo" required />
+              <button class="btn primary" type="submit">Create Project</button>
+            </form>
+          </div>
+        </div>
+
+        <div id="project-detail-card" class="card hidden">
+          <h2>Active Workspace</h2>
+          <dl id="project-detail-list" class="kv-grid"></dl>
+        </div>
+      </section>
+
+      <section id="page-requirements" class="page">
+        <div id="reqs-no-project" class="empty-card">
+          <h2>No Project Selected</h2>
+          <p>Select or create a workspace in <strong>Projects</strong> to inspect grounded requirement specifications.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="reqs-workspace" class="hidden">
+          <div class="toolbar">
+            <label for="spec-select">Specification:</label>
+            <select id="spec-select"></select>
+          </div>
+          <div id="reqs-empty" class="empty-inline hidden">No requirement specifications stored in this workspace yet.</div>
+          <div id="reqs-list" class="stack"></div>
+        </div>
+      </section>
+
+      <section id="page-code-intel" class="page">
+        <div class="advisory-banner">
+          <strong>Advisory Only — M5 / M10 Static Code Intelligence:</strong>
+          Static AST, route, call-graph, data-flow, and execution-path analysis never executes candidate code and never establishes M4 verification verdicts.
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Select Registered Source</h2>
+            <span class="badge info">No Arbitrary Filesystem Paths</span>
+          </div>
+          <div id="ci-no-sources" class="empty-inline hidden">
+            No server-registered source directories are configured for this dashboard session. Start the dashboard with <code>allowed_source_roots</code> to enable static analysis.
+          </div>
+          <div id="ci-controls" class="ci-controls">
+            <div>
+              <label for="ci-source-select">Registered Source</label>
+              <select id="ci-source-select"></select>
+            </div>
+            <div>
+              <label for="ci-spec-select">Optional Spec (Traceability)</label>
+              <select id="ci-spec-select"><option value="">None</option></select>
+            </div>
+            <div class="ci-buttons">
+              <button id="ci-run-m5" class="btn primary" type="button">Run M5 Inspection</button>
+              <button id="ci-run-m10" class="btn secondary" type="button">Run M10 Deep Analysis</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="ci-loading" class="empty-card hidden">
+          <p>Running advisory static analysis… Candidate code is not executed.</p>
+        </div>
+
+        <div id="ci-m5-results" class="hidden">
+          <div class="kpi-grid" id="ci-m5-kpis"></div>
+          <div class="two-col">
+            <div class="card">
+              <h3>Files Inspected</h3>
+              <ul id="ci-m5-files" class="req-list"></ul>
+            </div>
+            <div class="card">
+              <h3>Dependencies</h3>
+              <ul id="ci-m5-deps" class="req-list"></ul>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Routes &amp; Schemas</h3>
+            <div id="ci-m5-routes" class="table-wrap"></div>
+            <div id="ci-m5-schemas" class="table-wrap" style="margin-top:12px;"></div>
+          </div>
+          <div class="card">
+            <h3>Symbols</h3>
+            <div id="ci-m5-symbols" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Advisory Findings &amp; Limitations</h3>
+            <ul id="ci-m5-issues" class="req-list"></ul>
+          </div>
+        </div>
+
+        <div id="ci-m10-results" class="hidden">
+          <div class="kpi-grid" id="ci-m10-kpis"></div>
+          <div class="card">
+            <h3>Deep Analysis Stages &amp; Resource Limits</h3>
+            <p class="helper">Shows per-stage completion, truncation status, observed vs. configured limits, and grouped diagnostic counts (advisory only).</p>
+            <div id="ci-m10-stages" class="stack"></div>
+          </div>
+          <div class="two-col">
+            <div class="card">
+              <h3>Modules</h3>
+              <ul id="ci-m10-modules" class="req-list"></ul>
+            </div>
+            <div class="card">
+              <h3>Execution-Path Summaries</h3>
+              <div id="ci-m10-paths" class="table-wrap"></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Discovered Routes (M10)</h3>
+            <div id="ci-m10-routes" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Call-Graph Sample Edges</h3>
+            <div id="ci-m10-edges" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Warnings &amp; Limitations</h3>
+            <ul id="ci-m10-warnings" class="req-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-verification" class="page">
+        <div id="ver-no-project" class="empty-card">
+          <h2>No Project Selected</h2>
+          <p>Select or create a workspace in <strong>Projects</strong> before configuring a controlled M2 verification run.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="ver-workspace" class="hidden">
+          <div class="advisory-banner">
+            <strong>Controlled Execution (M2):</strong>
+            Verification runs strictly through <code>VerificationService</code> and the M2 HTTP runner using persisted, human-approved configurations. Arbitrary URLs cannot be submitted from the browser, and candidate apps are never launched automatically.
+          </div>
+
+          <div class="card">
+            <h2>Verification Configuration</h2>
+            <form id="ver-form" class="form">
+              <div class="two-col">
+                <div>
+                  <label for="ver-spec">Specification</label>
+                  <select id="ver-spec" required></select>
+                </div>
+                <div>
+                  <label for="ver-model">Model Candidate</label>
+                  <select id="ver-model"></select>
+                </div>
+                <div>
+                  <label for="ver-approval">Approval Record</label>
+                  <select id="ver-approval"></select>
+                </div>
+                <div>
+                  <label for="ver-bindings">Action Bindings</label>
+                  <select id="ver-bindings"></select>
+                </div>
+                <div>
+                  <label for="ver-cand-cfg">Candidate Profile (Optional)</label>
+                  <select id="ver-cand-cfg"><option value="">Project default target</option></select>
+                </div>
+                <div>
+                  <label for="ver-run-name">Run ID (Optional)</label>
+                  <input id="ver-run-name" type="text" placeholder="e.g. demo_run_01" />
+                </div>
+              </div>
+
+              <div class="card" style="background:var(--bg); margin:6px 0;">
+                <div class="kpi-label">Configured Target URL (Read-Only from Workspace / Profile)</div>
+                <div id="ver-target-display" style="font-family:monospace;">—</div>
+              </div>
+
+              <label class="checkbox-row">
+                <input id="ver-setup-auth" type="checkbox" />
+                <span>Authorize initial state setup (<code>setup_authorized</code>)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="ver-explicit-confirm" type="checkbox" />
+                <span>I explicitly initiate this controlled M2 verification run against the configured target.</span>
+              </label>
+
+              <div>
+                <button id="ver-run-btn" class="btn primary" type="submit" disabled>Run Controlled Verification (M2)</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="ver-loading" class="empty-card hidden">
+            <p>Executing controlled M2 verification and evaluating M4 verdicts…</p>
+          </div>
+
+          <div id="ver-success" class="card hidden">
+            <h2>Verification Completed</h2>
+            <p id="ver-success-msg" class="helper"></p>
+            <button id="ver-view-results-btn" class="btn primary" type="button">Inspect M4 Results</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-results" class="page">
+        <div id="res-no-project" class="empty-card">
+          <h2>No Project Selected</h2>
+          <p>Select a workspace in <strong>Projects</strong> to inspect authoritative M4 verification verdicts.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="res-workspace" class="hidden">
+          <div class="toolbar">
+            <label for="res-run-select">Run:</label>
+            <select id="res-run-select"></select>
+          </div>
+          <div id="res-empty" class="empty-inline hidden">No persisted verification runs found in this workspace.</div>
+          <div id="res-detail" class="hidden">
+            <div class="kpi-grid" id="res-kpis"></div>
+            <div id="res-requirements" class="stack"></div>
+            <div id="res-diagnostics-card" class="card hidden">
+              <h3>Diagnostics</h3>
+              <ul id="res-diagnostics" class="req-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-coverage" class="page">
+        <div id="cov-no-project" class="empty-card">
+          <h2>No Project Selected</h2>
+          <p>Select a workspace in <strong>Projects</strong> to analyze M18 verification coverage and M19 persistent assertion metadata.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="cov-workspace" class="hidden">
+          <div class="advisory-banner">
+            <strong>Advisory Coverage &amp; Traceability (M18 / M19):</strong>
+            Measures assertion strength and evidence sufficiency without altering historical M4 verdicts. Counts are shown directly from persisted services — no fabricated percentages.
+          </div>
+
+          <div class="card">
+            <h2>Analyze Persisted Run</h2>
+            <div class="ci-controls">
+              <div>
+                <label for="cov-spec">Specification</label>
+                <select id="cov-spec"></select>
+              </div>
+              <div>
+                <label for="cov-run">Verification Run</label>
+                <select id="cov-run"></select>
+              </div>
+              <div>
+                <label for="cov-source">Optional Registered Source</label>
+                <select id="cov-source"><option value="">None</option></select>
+              </div>
+            </div>
+            <div style="margin-top:12px;">
+              <button id="cov-analyze-btn" class="btn primary" type="button">Analyze Coverage (M18 / M19)</button>
+            </div>
+          </div>
+
+          <div id="cov-loading" class="empty-card hidden">
+            <p>Analyzing M18 coverage matrix and verifying M19 assertion metadata…</p>
+          </div>
+
+          <div id="cov-results" class="hidden">
+            <div class="kpi-grid" id="cov-kpis"></div>
+            <div class="two-col">
+              <div class="card">
+                <h3>Assertion Strength Counts</h3>
+                <div id="cov-strength-kpis" class="kpi-grid"></div>
+              </div>
+              <div class="card">
+                <h3>Evidence Sufficiency Counts</h3>
+                <div id="cov-sufficiency-kpis" class="kpi-grid"></div>
+              </div>
+            </div>
+            <div class="card">
+              <h3>Requirement Coverage</h3>
+              <div id="cov-requirements" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <h3>Coverage Gaps</h3>
+              <div id="cov-gaps" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <h3>M19 Persistence &amp; Warnings</h3>
+              <ul id="cov-warnings" class="req-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-reports" class="page">
+        <div id="rep-no-project" class="empty-card">
+          <h2>No Project Selected</h2>
+          <p>Select a workspace in <strong>Projects</strong> to generate, preview, and download sanitized JSON or Markdown verification reports.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="rep-workspace" class="hidden">
+          <div class="advisory-banner">
+            <strong>Sanitized Reports (JSON / Markdown):</strong>
+            Reports are generated by <code>ReportService</code> strictly from persisted runs without modifying M4 verdicts. Native HTML and PDF exports are not supported.
+          </div>
+
+          <div class="card">
+            <h2>Generate Verification Report</h2>
+            <div class="ci-controls">
+              <div>
+                <label for="rep-run">Verification Run</label>
+                <select id="rep-run"></select>
+              </div>
+              <div>
+                <label for="rep-format">Format</label>
+                <select id="rep-format">
+                  <option value="markdown">Markdown (.md)</option>
+                  <option value="json">JSON (.json)</option>
+                </select>
+              </div>
+              <div class="ci-buttons">
+                <button id="rep-generate-btn" class="btn primary" type="button">Generate Report</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="rep-loading" class="empty-card hidden">
+            <p>Generating sanitized report artifact…</p>
+          </div>
+
+          <div id="rep-preview-card" class="card hidden">
+            <div class="card-header">
+              <h2 id="rep-preview-title">Report Preview</h2>
+              <a id="rep-download-link" class="btn secondary" href="#" download>Download</a>
+            </div>
+            <div id="rep-meta-kpis" class="kpi-grid"></div>
+            <pre id="rep-preview-text" class="report-pre"></pre>
+          </div>
+
+          <div class="card">
+            <h2>Exported Reports in Workspace</h2>
+            <div id="rep-list-empty" class="empty-inline hidden">No exported reports exist in this workspace yet.</div>
+            <div id="rep-list-table" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-planned" class="page">
+        <div class="empty-card">
+          <span class="badge warn">Planned — Next ESC-1.3 Step</span>
+          <h2 id="planned-title">Coming Soon</h2>
+          <p id="planned-desc">This page will connect directly to existing SpecTrace services in the next review-gated step. No fabricated data is displayed here.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

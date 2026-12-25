@@ -1104,4 +1104,37 @@ def build_parser() -> argparse.ArgumentParser:
     cov_an.add_argument("--max-gaps", dest="max_gaps", type=int, default=None, help="Optional maximum number of coverage gaps returned.")
     cov_an.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    # featureguard dashboard
+    dash_parser = subparsers.add_parser(
+        "dashboard",
+        formatter_class=_RAW_HELP,
+        help="Launch the local loopback-only SpecTrace web dashboard (ESC-1.3).",
+        epilog=(
+            "Examples:\n"
+            "  featureguard dashboard\n"
+            "  featureguard dashboard --port 8766\n"
+            "  featureguard dashboard --project-path .\\MyProject --source-root complete=.\\examples\\student_management\\complete\\app"
+        ),
+    )
+    dash_parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Local loopback port to bind (default: 8765; binds exclusively to 127.0.0.1).",
+    )
+    dash_parser.add_argument(
+        "--source-root",
+        dest="source_roots",
+        action="append",
+        default=None,
+        metavar="ID=PATH",
+        help="Register a safe source directory for M5/M10 Code Intelligence (repeatable).",
+    )
+    dash_parser.add_argument(
+        "--project-path",
+        dest="sub_project_path",
+        default=None,
+        help=_PROJECT_PATH_HELP,
+    )
+
     return parser
