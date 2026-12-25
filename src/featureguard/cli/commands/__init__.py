@@ -23,6 +23,7 @@ from featureguard.cli.commands.code import (
     handle_code_inspect,
     handle_code_trace,
 )
+from featureguard.cli.commands.contract import handle_contract
 from featureguard.cli.commands.coverage import handle_coverage_analyze
 from featureguard.cli.commands.dashboard import handle_dashboard
 from featureguard.cli.commands.config import (
@@ -90,6 +91,7 @@ __all__ = [
     "handle_code_export",
     "handle_code_inspect",
     "handle_code_trace",
+    "handle_contract",
     "handle_coverage_analyze",
     "handle_dashboard",
     "handle_config_init",

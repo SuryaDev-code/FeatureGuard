@@ -1137,4 +1137,90 @@ def build_parser() -> argparse.ArgumentParser:
         help=_PROJECT_PATH_HELP,
     )
 
+    # featureguard contract {inspect,list,show,drafts,export-bindings}
+    ct_parser = subparsers.add_parser(
+        "contract",
+        formatter_class=_RAW_HELP,
+        help="Inspect OpenAPI 3.x contracts, generate drafts, and record human reviews (M20).",
+        epilog=(
+            "Examples:\n"
+            "  featureguard contract inspect --file .\\openapi.json --save-as api_v1\n"
+            "  featureguard contract drafts generate api_v1 --save-as api_drafts\n"
+            "  featureguard contract drafts review api_drafts --export-template review.json"
+        ),
+    )
+    ct_sub = ct_parser.add_subparsers(dest="contract_command", metavar="SUBCOMMAND")
+
+    ct_insp = ct_sub.add_parser("inspect", help="Parse and normalize a local OpenAPI 3.0/3.1 file offline.")
+    ct_insp.add_argument("--file", dest="file_path", required=True, help="Path to local OpenAPI JSON/YAML file.")
+    ct_insp.add_argument("--format", dest="fmt", choices=["json", "yaml"], default=None, help="Optional input format hint.")
+    ct_insp.add_argument("--save-as", dest="save_as", default=None, help="Persist normalized contract into artifacts/.")
+    ct_insp.add_argument("--overwrite", action="store_true", help="Overwrite existing artifact.")
+    ct_insp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_list = ct_sub.add_parser("list", help="List persisted contract artifacts in the workspace.")
+    ct_list.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_show = ct_sub.add_parser("show", help="Show a persisted normalized OpenAPI contract.")
+    ct_show.add_argument("contract_name", help="Saved contract artifact name.")
+    ct_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_drafts = ct_sub.add_parser("drafts", help="Generate, inspect, and review advisory contract drafts.")
+    ct_dsub = ct_drafts.add_subparsers(dest="contract_drafts_command", metavar="DRAFTS_CMD")
+
+    ct_dgen = ct_dsub.add_parser("generate", help="Generate pending_approval drafts from a persisted contract.")
+    ct_dgen.add_argument("contract_name", help="Saved contract artifact name.")
+    ct_dgen.add_argument("--save-as", dest="save_as", default=None, help="Draft set artifact name.")
+    ct_dgen.add_argument("--max-drafts-per-op", dest="max_drafts_per_op", type=int, default=None, help="Per-operation draft cap.")
+    ct_dgen.add_argument("--max-total", dest="max_total", type=int, default=None, help="Total draft cap.")
+    ct_dgen.add_argument("--overwrite", action="store_true", help="Overwrite existing draft set.")
+    ct_dgen.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_dshow = ct_dsub.add_parser("show", help="Inspect a persisted contract draft set.")
+    ct_dshow.add_argument("draft_set_name", help="Saved draft set artifact name.")
+    ct_dshow.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_drev = ct_dsub.add_parser("review", help="Export an unresolved review template or record human decisions.")
+    ct_drev.add_argument("draft_set_name", help="Saved draft set artifact name.")
+    ct_drev.add_argument("--export-template", dest="export_template", default=None, help="Write unresolved template JSON.")
+    ct_drev.add_argument("--reviewer", default=None, help="Reviewer attribution identifier (not cryptographic auth).")
+    ct_drev.add_argument("--decisions-file", dest="decisions_file", default=None, help="JSON file with explicit decisions.")
+    ct_drev.add_argument("--contract", dest="contract_name", default=None, help="Persisted contract artifact name.")
+    ct_drev.add_argument("--save-as", dest="save_as", default=None, help="Review record artifact name.")
+    ct_drev.add_argument("--confirm", action="store_true", help="Explicitly confirm recording human review.")
+    ct_drev.add_argument("--overwrite", action="store_true", help="Overwrite existing output/review.")
+    ct_drev.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_exp = ct_sub.add_parser("export-bindings", help="Export only explicitly approved drafts from a matching review.")
+    ct_exp.add_argument("draft_set_name", help="Saved draft set artifact name.")
+    ct_exp.add_argument("--review", dest="review_name", required=True, help="Saved review record name.")
+    ct_exp.add_argument("--contract", dest="contract_name", default=None, help="Persisted contract artifact name.")
+    ct_exp.add_argument("--out", dest="out_path", required=True, help="Output JSON file path.")
+    ct_exp.add_argument("--overwrite", action="store_true", help="Overwrite existing output file.")
+    ct_exp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_imp = ct_sub.add_parser(
+        "import-approved",
+        help="Import explicitly approved drafts into a standalone non-executable bundle in artifacts/.",
+    )
+    ct_imp.add_argument("draft_set_name", help="Saved draft set artifact name.")
+    ct_imp.add_argument("--review", dest="review_name", required=True, help="Saved review record name.")
+    ct_imp.add_argument("--reviewer", required=True, help="Importer/reviewer attribution identifier.")
+    ct_imp.add_argument("--contract", dest="contract_name", default=None, help="Persisted contract artifact name.")
+    ct_imp.add_argument("--save-as", dest="save_as", default=None, help="Import bundle artifact name.")
+    ct_imp.add_argument("--confirm", action="store_true", help="Explicitly confirm importing approved drafts.")
+    ct_imp.add_argument("--overwrite", action="store_true", help="Overwrite existing import bundle artifact.")
+    ct_imp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ct_imports = ct_sub.add_parser("imports", help="Inspect persisted approved contract import bundles.")
+    ct_isub = ct_imports.add_subparsers(dest="contract_imports_command", metavar="IMPORTS_CMD")
+
+    ct_icheck = ct_isub.add_parser(
+        "check",
+        help="Read-only SHA-256 staleness check of an import bundle against its persisted contract.",
+    )
+    ct_icheck.add_argument("import_name", help="Saved import bundle artifact name.")
+    ct_icheck.add_argument("--contract", dest="contract_name", default=None, help="Explicit contract artifact name.")
+    ct_icheck.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     return parser

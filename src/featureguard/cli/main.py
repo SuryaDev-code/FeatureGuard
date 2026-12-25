@@ -24,6 +24,7 @@ from featureguard.cli.commands import (
     handle_code_export,
     handle_code_inspect,
     handle_code_trace,
+    handle_contract,
     handle_coverage_analyze,
     handle_dashboard,
     handle_config_init,
@@ -68,6 +69,7 @@ from featureguard.llm.base import LLMProvider
 from featureguard.services import (
     CandidateService,
     CodeIntelService,
+    ContractService,
     CoverageService,
     DiagnosticsService,
     DoctorService,
@@ -250,6 +252,7 @@ def main(
     know_svc = KnowledgeService()
     know_val_svc = KnowledgeValidationService(knowledge_service=know_svc)
     cov_svc = CoverageService(requirement_service=req_svc, verification_service=ver_svc)
+    ct_svc = ContractService()
 
     try:
         if args.command == "init":
@@ -498,6 +501,13 @@ def main(
                 candidate_service=cand_svc,
                 coverage_service=cov_svc,
                 report_service=rep_svc,
+                output=output,
+                cwd=cwd,
+            )
+        if args.command == "contract":
+            return handle_contract(
+                args,
+                contract_service=ct_svc,
                 output=output,
                 cwd=cwd,
             )
