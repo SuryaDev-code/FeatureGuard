@@ -91,6 +91,7 @@ __all__ = [
     "ServiceValidationError",
     "VERDICT_DEFINITIONS",
     "VerificationService",
+    "VerificationDiffService",
     "explain_requirement_result",
     "explain_verification_report",
     "deserialize_action_bindings",
@@ -125,6 +126,10 @@ def __getattr__(name: str):
         from featureguard.services.coverage_service import CoverageService
 
         return CoverageService
+    if name == "VerificationDiffService":
+        from featureguard.services.verification_diff_service import VerificationDiffService
+
+        return VerificationDiffService
     if name == "DiagnosticsService":
         from featureguard.services.diagnostics_service import DiagnosticsService
 

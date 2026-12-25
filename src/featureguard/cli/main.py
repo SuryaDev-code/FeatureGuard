@@ -58,6 +58,7 @@ from featureguard.cli.commands import (
     handle_requirements_list,
     handle_requirements_review,
     handle_requirements_show,
+    handle_runs_diff,
     handle_runs_list,
     handle_runs_show,
     handle_verify,
@@ -85,6 +86,7 @@ from featureguard.services import (
     ServiceNotFoundError,
     ServiceSerializationError,
     ServiceValidationError,
+    VerificationDiffService,
     VerificationService,
 )
 
@@ -252,6 +254,7 @@ def main(
     know_svc = KnowledgeService()
     know_val_svc = KnowledgeValidationService(knowledge_service=know_svc)
     cov_svc = CoverageService(requirement_service=req_svc, verification_service=ver_svc)
+    diff_svc = VerificationDiffService(verification_service=ver_svc, coverage_service=cov_svc)
     ct_svc = ContractService()
 
     try:
@@ -351,7 +354,14 @@ def main(
                     output=output,
                     cwd=cwd,
                 )
-            output.error("Missing runs subcommand. Expected 'list' or 'show'.")
+            if subcmd == "diff":
+                return handle_runs_diff(
+                    args,
+                    diff_service=diff_svc,
+                    output=output,
+                    cwd=cwd,
+                )
+            output.error("Missing runs subcommand. Expected 'list', 'show', or 'diff'.")
             return int(ExitCode.INVALID_USAGE)
         if args.command == "report":
             subcmd = getattr(args, "report_command", None)

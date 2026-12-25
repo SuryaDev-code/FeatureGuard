@@ -70,7 +70,11 @@ from featureguard.cli.commands.requirements import (
     handle_requirements_review,
     handle_requirements_show,
 )
-from featureguard.cli.commands.runs import handle_runs_list, handle_runs_show
+from featureguard.cli.commands.runs import (
+    handle_runs_diff,
+    handle_runs_list,
+    handle_runs_show,
+)
 from featureguard.cli.commands.verify import handle_verify
 
 __all__ = [
@@ -125,6 +129,7 @@ __all__ = [
     "handle_requirements_list",
     "handle_requirements_review",
     "handle_requirements_show",
+    "handle_runs_diff",
     "handle_runs_list",
     "handle_runs_show",
     "handle_verify",

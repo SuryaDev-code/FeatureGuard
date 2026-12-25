@@ -7,7 +7,12 @@ from typing import Any
 from featureguard.cli.commands.project import resolve_project_path
 from featureguard.cli.errors import ExitCode
 from featureguard.cli.output import OutputWriter
-from featureguard.services import ReportService, VerificationService, explain_verification_report
+from featureguard.services import (
+    ReportService,
+    VerificationDiffService,
+    VerificationService,
+    explain_verification_report,
+)
 
 
 def handle_runs_list(
@@ -210,5 +215,127 @@ def handle_runs_show(
         else:
             for name in matching_reports:
                 output.field("Report", name)
+
+    return int(ExitCode.OK)
+
+
+def handle_runs_diff(
+    args: argparse.Namespace,
+    *,
+    diff_service: VerificationDiffService,
+    output: OutputWriter,
+    cwd: Path | None = None,
+) -> int:
+    """Display a read-only regression diff between two persisted verification runs."""
+    project_path = resolve_project_path(
+        getattr(args, "global_project_path", None),
+        getattr(args, "sub_project_path", None),
+        required=True,
+        cwd=cwd,
+    )
+    assert project_path is not None
+
+    report = diff_service.diff_runs(
+        project_path,
+        args.baseline_run,
+        args.candidate_run,
+        spec_name=getattr(args, "spec_name", None),
+    )
+    data = report.to_dict()
+
+    if output.json_mode:
+        output.emit_json(data)
+        return int(ExitCode.OK)
+
+    ident = data["identity"]
+    summary = data["summary"]
+    output.heading("Verification Run Regression Diff (Read-Only)")
+    output.field("Baseline Run", f"{args.baseline_run} ({ident['baseline_run_id']})")
+    output.field("Candidate Run", f"{args.candidate_run} ({ident['candidate_run_id']})")
+    output.field("Specification ID", ident["spec_id"] or "UNSPECIFIED")
+    output.field("Inventories Comparable", data["inventories_comparable"])
+    output.field("M19 Sidecars Available", data["sidecars_available"])
+    output.field("M18 Coverage Available", data["coverage_available"])
+    output.field("Report SHA-256", data["content_sha256"])
+
+    output.heading("Verdict Transitions")
+    if not data["verdict_diffs"]:
+        output.status_line("info", "No requirement verdict records found.")
+    for item in data["verdict_diffs"]:
+        t = item["transition"]
+        lvl = (
+            "fail"
+            if t == "pass_to_fail"
+            else ("ok" if t == "fail_to_pass" else ("warn" if t in {"other_change", "unavailable"} else "info"))
+        )
+        output.status_line(
+            lvl,
+            f"{item['requirement_id']}: {item['baseline_verdict']} -> {item['candidate_verdict']} [{t}]",
+        )
+
+    output.heading("Assertion-Strength Transitions (M19)")
+    strength_changes = [
+        d for d in data["strength_diffs"] if d["transition"] != "unchanged"
+    ]
+    if not strength_changes:
+        output.status_line("info", "No assertion-strength changes recorded.")
+    for item in strength_changes:
+        t = item["transition"]
+        lvl = "fail" if t == "weaker" else ("ok" if t == "stronger" else "warn")
+        output.status_line(
+            lvl,
+            f"{item['requirement_id']} / {item['assertion_id']}: "
+            f"{item['baseline_strength']} -> {item['candidate_strength']} [{t}]",
+        )
+
+    output.heading("Coverage & Sufficiency Changes (M18)")
+    cov_changes = [d for d in data["coverage_diffs"] if d["change"] != "unchanged"]
+    if not cov_changes:
+        output.status_line("info", "No coverage or sufficiency changes recorded.")
+    for item in cov_changes:
+        ch = item["change"]
+        lvl = (
+            "fail"
+            if ch in {"coverage_lost", "sufficiency_lost"}
+            else ("ok" if ch in {"newly_covered", "sufficiency_gained"} else "warn")
+        )
+        output.status_line(
+            lvl,
+            f"{item['requirement_id']}: status {item['baseline_status']} -> {item['candidate_status']}, "
+            f"sufficiency {item['baseline_sufficiency']} -> {item['candidate_sufficiency']} [{ch}]",
+        )
+
+    output.heading("Summary Counts")
+    output.field(
+        "Verdicts",
+        f"regressions={summary['verdict_regressions']}, "
+        f"improvements={summary['verdict_improvements']}, "
+        f"unchanged={summary['verdict_unchanged']}, "
+        f"other={summary['verdict_other_changes']}, "
+        f"new={summary['verdict_new']}, "
+        f"removed={summary['verdict_removed']}, "
+        f"unavailable={summary['verdict_unavailable']}",
+    )
+    output.field(
+        "Strength",
+        f"regressions={summary['strength_regressions']}, "
+        f"improvements={summary['strength_improvements']}, "
+        f"unchanged={summary['strength_unchanged']}, "
+        f"new={summary['strength_new']}, "
+        f"removed={summary['strength_removed']}, "
+        f"unavailable={summary['strength_unavailable']}",
+    )
+    output.field(
+        "Coverage",
+        f"gains={summary['coverage_gains']}, "
+        f"losses={summary['coverage_losses']}, "
+        f"unchanged={summary['coverage_unchanged']}, "
+        f"unavailable={summary['coverage_unavailable']}",
+    )
+
+    if data["warnings"]:
+        output.heading("Warnings & Unavailable Evidence")
+        for w in data["warnings"]:
+            output.status_line("warn", w)
 
     return int(ExitCode.OK)

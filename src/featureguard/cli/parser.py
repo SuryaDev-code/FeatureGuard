@@ -540,6 +540,21 @@ def build_parser() -> argparse.ArgumentParser:
     runs_show.add_argument("run_id", help="Run identifier or saved run filename.")
     runs_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    runs_diff = runs_subparsers.add_parser(
+        "diff",
+        formatter_class=_RAW_HELP,
+        help="Read-only regression diff between two persisted verification runs (M21).",
+        epilog=(
+            "Examples:\n"
+            "  featureguard runs diff run_01 run_02\n"
+            "  featureguard runs diff run_01 run_02 --spec spec --json"
+        ),
+    )
+    runs_diff.add_argument("baseline_run", help="Baseline persisted run name.")
+    runs_diff.add_argument("candidate_run", help="Candidate persisted run name.")
+    runs_diff.add_argument("--spec", dest="spec_name", default=None, help="Optional saved specification name for M18 coverage comparison.")
+    runs_diff.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     # featureguard report export <run_id> --format json|markdown
     report_parser = subparsers.add_parser(
         "report",
