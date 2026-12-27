@@ -1,5 +1,13 @@
 """FeatureGuard M20 — OpenAPI 3.x Contract Intelligence."""
 
+from featureguard.contracts.binding_bridge import (
+    BINDING_MAPPING_SCHEMA_VERSION,
+    BindingMappingRecord,
+    MappingDecision,
+    MappingDecisionKind,
+    deserialize_binding_mapping,
+    serialize_binding_mapping,
+)
 from featureguard.contracts.config import ContractLimits
 from featureguard.contracts.import_bundle import (
     CONTRACT_IMPORT_SCHEMA_VERSION,
@@ -58,10 +66,12 @@ from featureguard.contracts.synthesizer import (
 )
 
 __all__ = [
+    "BINDING_MAPPING_SCHEMA_VERSION",
     "CONTRACT_IMPORT_SCHEMA_VERSION",
     "CONTRACT_REVIEW_SCHEMA_VERSION",
     "CONTRACT_SCHEMA_VERSION",
     "ApprovedContractImportBundle",
+    "BindingMappingRecord",
     "ContractDraftReviewRecord",
     "ContractImportStalenessResult",
     "ContractImportStalenessStatus",
@@ -80,6 +90,8 @@ __all__ = [
     "DraftRequestPayload",
     "DraftReviewDecision",
     "DraftSynthesisResult",
+    "MappingDecision",
+    "MappingDecisionKind",
     "NormalizedSchema",
     "OpenAPIContract",
     "OpenAPIParseError",
@@ -91,6 +103,7 @@ __all__ = [
     "collect_draft_inventory",
     "compute_draft_set_sha256",
     "compute_operation_id",
+    "deserialize_binding_mapping",
     "deserialize_contract",
     "deserialize_import_bundle",
     "deserialize_review_record",
@@ -99,6 +112,7 @@ __all__ = [
     "normalize_openapi_document",
     "parse_openapi_document",
     "resolve_internal_pointer",
+    "serialize_binding_mapping",
     "serialize_contract",
     "serialize_import_bundle",
     "serialize_review_record",
