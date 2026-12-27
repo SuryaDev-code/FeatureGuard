@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 import hashlib
 import math
+import re
 from typing import Any
 
+from featureguard.contracts.import_bundle import FORBIDDEN_SECRET_KEYS
 from featureguard.contracts.models import (
     CONTRACT_SCHEMA_VERSION,
     ContractOperation,
@@ -239,6 +241,11 @@ def _sample_string(schema: NormalizedSchema, limits: DraftGenerationLimits, warn
     return base
 
 
+def _secret_env_placeholder(key: str) -> str:
+    norm = re.sub(r"[^A-Za-z0-9_]+", "_", key.strip()).strip("_").upper() or "SECRET"
+    return f"${{{norm}}}"
+
+
 def _build_valid_value(
     schema: NormalizedSchema,
     limits: DraftGenerationLimits,
@@ -294,6 +301,9 @@ def _build_valid_value(
         obj: dict[str, Any] = {}
         for key in sorted(props_map.keys()):
             if key in schema.required or len(obj) < len(schema.required) + 2:
+                if key.strip().lower() in FORBIDDEN_SECRET_KEYS:
+                    obj[key] = _secret_env_placeholder(key)
+                    continue
                 v, ok = _build_valid_value(props_map[key], limits, warnings, depth + 1)
                 if not ok:
                     if key in schema.required:
@@ -331,6 +341,8 @@ def _synthesize_property_drafts(
     contract_sha: str,
     limits: DraftGenerationLimits,
 ) -> list[DraftRequestPayload]:
+    if prop_name.strip().lower() in FORBIDDEN_SECRET_KEYS:
+        return []
     drafts: list[DraftRequestPayload] = []
     loc = f"#/paths/{op.path}/{op.method.lower()}/requestBody/properties/{prop_name}"
     prov = DraftProvenance(contract_id, contract_sha, op.operation_id, loc)

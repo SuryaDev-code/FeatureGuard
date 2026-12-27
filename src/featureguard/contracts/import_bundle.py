@@ -34,7 +34,7 @@ from featureguard.contracts.review import (
 CONTRACT_IMPORT_SCHEMA_VERSION = "1.0"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
-_FORBIDDEN_SECRET_KEYS = frozenset(
+FORBIDDEN_SECRET_KEYS = frozenset(
     {
         "authorization",
         "password",
@@ -99,7 +99,7 @@ def _reject_plaintext_secrets(value: Any, *, path: str = "bundle") -> None:
     if isinstance(value, Mapping):
         for k, v in value.items():
             key_lower = str(k).strip().lower()
-            if key_lower in _FORBIDDEN_SECRET_KEYS and v not in (None, "", "<REDACTED>"):
+            if key_lower in FORBIDDEN_SECRET_KEYS and v not in (None, "", "<REDACTED>"):
                 # Allow structured SecretReference placeholders ({env: ...} / "${...}" / "secret_ref:...")
                 if isinstance(v, str) and (
                     v.startswith("env:") or v.startswith("secret_ref:") or (v.startswith("${") and v.endswith("}"))
@@ -269,7 +269,7 @@ def build_import_bundle(
             if not isinstance(tmpl, Mapping):
                 continue
             t_op = tmpl.get("operation_id")
-            if not op_ids or (isinstance(t_op, str) and t_op in op_ids):
+            if isinstance(t_op, str) and t_op in op_ids:
                 kept_templates.append(json.loads(json.dumps(dict(tmpl))))
 
     ts = (imported_at or datetime.now(timezone.utc)).astimezone(timezone.utc)

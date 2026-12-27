@@ -60,6 +60,8 @@ _PLACEHOLDER_RE = re.compile(r"\{\{\s*((?:env:)?[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _RAW_MUSTACHE_RE = re.compile(r"\{\{(.*?)\}\}")
 _VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENCODED_CONTROL_OR_BACKSLASH_RE = re.compile(r"%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)", re.IGNORECASE)
+_TODO_SEGMENT_RE = re.compile(r"(?:^|/)TODO(?:/|$)")
+_SINGLE_BRACE_RE = re.compile(r"(?<!\{)\{[^{}\s]+\}(?!\})")
 
 
 class ExecutionCompilationStatus(StrEnum):
@@ -221,10 +223,17 @@ def _validate_relative_path(step_path: str) -> str | None:
 
     # Replace placeholders with safe token for URL parsing/traversal check
     scrubbed = _PLACEHOLDER_RE.sub("var", cleaned)
+    if _SINGLE_BRACE_RE.search(scrubbed):
+        return (
+            "Step path or query contains unresolved single-brace '{name}' placeholder; "
+            "use '{{name}}' or '{{env:NAME}}' instead."
+        )
     parsed = urlsplit(scrubbed)
     if parsed.scheme or parsed.netloc:
         return "Step path must be relative and must not override scheme or host."
     rel_path = parsed.path or "/"
+    if _TODO_SEGMENT_RE.search(rel_path):
+        return "Step path contains unresolved '/TODO/' placeholder segment."
     raw_segments = rel_path.split("/")
     decoded_segments = unquote(rel_path).replace("\\", "/").split("/")
     if any(unquote(seg) == ".." for seg in raw_segments) or any(
@@ -689,6 +698,48 @@ def _compile_execution(
                 ),
                 "",
             )
+        if binding.state_observe_step is not None:
+            obs_err = _validate_relative_path(binding.state_observe_step.path)
+            if obs_err is not None:
+                diags.append(
+                    CompilationDiagnostic(
+                        "INVALID_STEP_PATH",
+                        ValidationIssueSeverity.ERROR,
+                        "execution",
+                        f"{binding.transition_id}:observe:{binding.state_observe_step.setup_step_id}",
+                        obs_err,
+                    )
+                )
+                return (
+                    ExecutionArtifact(
+                        scenario_id=scenario.scenario_id,
+                        status=ExecutionCompilationStatus.INVALID_INPUT,
+                        diagnostics=tuple(diags),
+                    ),
+                    "",
+                )
+
+    if initial_setup is not None and initial_setup.observe_steps:
+        for obs_step in initial_setup.observe_steps:
+            obs_err = _validate_relative_path(obs_step.path)
+            if obs_err is not None:
+                diags.append(
+                    CompilationDiagnostic(
+                        "INVALID_STEP_PATH",
+                        ValidationIssueSeverity.ERROR,
+                        "execution",
+                        f"observe:{obs_step.setup_step_id}",
+                        obs_err,
+                    )
+                )
+                return (
+                    ExecutionArtifact(
+                        scenario_id=scenario.scenario_id,
+                        status=ExecutionCompilationStatus.INVALID_INPUT,
+                        diagnostics=tuple(diags),
+                    ),
+                    "",
+                )
 
     t_ids_str = "->".join(s.transition_id for s in scenario.steps)
     s_ids_str = "->".join(s.setup_step_id for s in setup_steps)
@@ -854,6 +905,28 @@ def _compile_execution(
                 ),
                 seq_id,
             )
+
+        for qk, qv in binding.query_params.items():
+            for qpart in (qk, qv):
+                if _SINGLE_BRACE_RE.search(_PLACEHOLDER_RE.sub("var", str(qpart))):
+                    diags.append(
+                        CompilationDiagnostic(
+                            "INVALID_STEP_PATH",
+                            ValidationIssueSeverity.ERROR,
+                            "execution",
+                            step_id,
+                            f"Query parameter {qk!r} contains unresolved single-brace '{{name}}' placeholder; "
+                            "use '{{name}}' or '{{env:NAME}}' instead.",
+                        )
+                    )
+                    return (
+                        ExecutionArtifact(
+                            scenario_id=scenario.scenario_id,
+                            status=ExecutionCompilationStatus.INVALID_INPUT,
+                            diagnostics=tuple(diags),
+                        ),
+                        seq_id,
+                    )
 
         full_path = _build_step_path(binding.path_template, binding.query_params)
         path_err = _validate_relative_path(full_path)
