@@ -61,6 +61,7 @@ from featureguard.services.verification_service import VerificationService
 __all__ = [
     "ApprovalServiceResult",
     "CandidateModelServiceResult",
+    "BindingBridgeService",
     "CandidateService",
     "CandidateValidationResult",
     "CodeIntelService",
@@ -118,6 +119,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "BindingBridgeService":
+        from featureguard.services.binding_bridge_service import BindingBridgeService
+
+        return BindingBridgeService
     if name == "ContractService":
         from featureguard.services.contract_service import ContractService
 
