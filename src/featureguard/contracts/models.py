@@ -366,31 +366,42 @@ class ContractResponse:
         )
 
 
+_API_KEY_LOCATIONS = frozenset({"header", "query", "cookie"})
+
+
 @dataclass(frozen=True)
 class ContractSecurityScheme:
     name: str
     scheme_type: SecuritySchemeType
     http_scheme: str | None = None
     header_or_param_name: str | None = None
+    location: str | None = None
 
     def __post_init__(self) -> None:
         _req_str("name", self.name)
         if not isinstance(self.scheme_type, SecuritySchemeType):
             raise ValueError("scheme_type must be a SecuritySchemeType.")
+        if self.location is not None and self.location not in _API_KEY_LOCATIONS:
+            raise ValueError(
+                f"location must be one of {sorted(_API_KEY_LOCATIONS)} or None."
+            )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "scheme_type": self.scheme_type.value,
             "http_scheme": self.http_scheme,
             "header_or_param_name": self.header_or_param_name,
         }
+        if self.location is not None:
+            out["location"] = self.location
+        return out
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ContractSecurityScheme:
         _check_keys(
             raw,
-            frozenset({"name", "scheme_type", "http_scheme", "header_or_param_name"}),
+            frozenset({"name", "scheme_type", "http_scheme", "header_or_param_name", "location"}),
             "ContractSecurityScheme",
         )
         return cls(
@@ -398,6 +409,7 @@ class ContractSecurityScheme:
             scheme_type=SecuritySchemeType(str(raw.get("scheme_type", ""))),
             http_scheme=raw.get("http_scheme"),
             header_or_param_name=raw.get("header_or_param_name"),
+            location=raw.get("location"),
         )
 
 

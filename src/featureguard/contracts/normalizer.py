@@ -554,12 +554,19 @@ def normalize_openapi_document(
                         )
                     )
                     continue
+                raw_in = entry.get("in") if stype is SecuritySchemeType.API_KEY else None
+                sec_loc = (
+                    raw_in
+                    if isinstance(raw_in, str) and raw_in in {"header", "query", "cookie"}
+                    else None
+                )
                 sec_schemes.append(
                     ContractSecurityScheme(
                         name=name,
                         scheme_type=stype,
                         http_scheme=entry.get("scheme") if isinstance(entry.get("scheme"), str) else None,
                         header_or_param_name=entry.get("name") if isinstance(entry.get("name"), str) else None,
+                        location=sec_loc,
                     )
                 )
 

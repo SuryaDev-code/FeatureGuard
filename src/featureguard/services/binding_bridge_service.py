@@ -39,11 +39,7 @@ from featureguard.services.errors import (
 )
 from featureguard.services.model_service import ModelReviewService
 
-_FORBIDDEN_OUTPUT_CATEGORIES = (
-    ArtifactCategory.BINDINGS,
-    ArtifactCategory.APPROVALS,
-    ArtifactCategory.ARTIFACTS,
-)
+_FORBIDDEN_OUTPUT_CATEGORIES = tuple(ArtifactCategory)
 
 
 def compute_transitions_sha256(transitions: tuple[Any, ...]) -> str:
