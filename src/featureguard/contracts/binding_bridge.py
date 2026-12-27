@@ -155,11 +155,16 @@ def _validate_path_param_value(key: str, value: str) -> None:
 
 
 def _validate_headers(headers: Mapping[str, str]) -> None:
+    seen_lower: set[str] = set()
     for k, v in headers.items():
         if _has_control_chars(k) or _has_control_chars(v):
             raise ValueError(f"headers[{k!r}] name and value must not contain control characters.")
+        k_low = k.lower()
+        if k_low in seen_lower:
+            raise ValueError(f"Duplicate header name differing only by case: {k!r}.")
+        seen_lower.add(k_low)
         _check_stray_braces("headers", k, v)
-        if k.lower() in _SENSITIVE_HEADER_KEYS:
+        if k_low in _SENSITIVE_HEADER_KEYS:
             if _PLACEHOLDER_HEADER_RE.fullmatch(v.strip()) is None:
                 raise ValueError(
                     f"Sensitive header {k!r} must use a '{{{{var}}}}' placeholder; "

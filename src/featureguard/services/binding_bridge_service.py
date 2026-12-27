@@ -11,25 +11,35 @@ zero network access, and never writes into ``bindings/``, ``approvals/``, or
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from featureguard.contracts import (
     BINDING_MAPPING_SCHEMA_VERSION,
+    BindingMappingRecord,
     ContractDraftReviewRecord,
     ContractImportStalenessStatus,
+    MappingDecision,
+    MappingDecisionKind,
     ParameterLocation,
     build_import_bundle,
+    deserialize_binding_mapping,
+    serialize_binding_mapping,
 )
 from featureguard.project import (
     ArtifactCategory,
     ProjectError,
     ProjectNotFoundError,
+    artifact_exists,
     list_artifacts,
+    load_artifact,
     open_project,
     write_atomic_json_file,
+    save_artifact,
 )
 from featureguard.services.contract_service import ContractService
 from featureguard.services.errors import (
@@ -40,6 +50,107 @@ from featureguard.services.errors import (
 from featureguard.services.model_service import ModelReviewService
 
 _FORBIDDEN_OUTPUT_CATEGORIES = tuple(ArtifactCategory)
+_MAX_TEMPLATE_BYTES = 4 * 1024 * 1024
+_PLACEHOLDER_ONLY_RE = re.compile(r"\{\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}\}")
+_PLACEHOLDER_HEADER_RE = re.compile(
+    r"(?:Bearer\s+)?\{\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}\}", re.IGNORECASE
+)
+_DECISION_ENTRY_KEYS = frozenset(
+    {
+        "transition_id",
+        "decision",
+        "operation_id",
+        "payload_draft_id",
+        "path_params",
+        "query_params",
+        "headers",
+        "extract_vars",
+    }
+)
+
+
+def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ServiceValidationError(f"Duplicate JSON key {k!r} in filled template.")
+        out[k] = v
+    return out
+
+
+def _read_strict_json(path: Path, *, max_bytes: int = _MAX_TEMPLATE_BYTES) -> dict[str, Any]:
+    if not path.is_file():
+        raise ServiceNotFoundError(f"Filled mapping template not found: {path.name!r}.")
+    try:
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ServiceValidationError(
+                f"Filled mapping template exceeds max size ({max_bytes} bytes)."
+            )
+        raw_text = path.read_bytes().decode("utf-8")
+        obj = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys_hook)
+    except ServiceValidationError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ServiceValidationError(f"Invalid filled mapping template JSON: {exc}") from exc
+    if not isinstance(obj, dict):
+        raise ServiceValidationError("Filled mapping template must be a JSON object.")
+    return obj
+
+
+def _check_operation_security(
+    op_info: dict[str, Any],
+    headers: dict[str, str],
+    query_params: dict[str, str],
+) -> list[str]:
+    schemes = op_info.get("security_schemes", [])
+    if not schemes:
+        return []
+    hdr_lower = {k.lower(): v for k, v in headers.items()}
+    qry_lower = {k.lower(): v for k, v in query_params.items()}
+    credential_mapped = False
+
+    for sc in schemes:
+        stype = sc.get("scheme_type")
+        if stype == "http" and (sc.get("http_scheme") or "").lower() in {"bearer", "basic"}:
+            if "authorization" in hdr_lower:
+                credential_mapped = True
+                if _PLACEHOLDER_HEADER_RE.fullmatch(hdr_lower["authorization"].strip()) is None:
+                    raise ServiceValidationError(
+                        "Header 'Authorization' matching security scheme must use a '{{var}}' placeholder."
+                    )
+        elif stype == "apiKey":
+            loc = sc.get("location")
+            pname = (sc.get("header_or_param_name") or "").lower()
+            if pname and pname in hdr_lower:
+                if _PLACEHOLDER_HEADER_RE.fullmatch(hdr_lower[pname].strip()) is None:
+                    raise ServiceValidationError(
+                        f"Header {sc.get('header_or_param_name')!r} matching apiKey scheme "
+                        "must use a '{{var}}' placeholder."
+                    )
+                if loc == "header":
+                    credential_mapped = True
+            if pname and pname in qry_lower:
+                if _PLACEHOLDER_ONLY_RE.fullmatch(qry_lower[pname].strip()) is None:
+                    raise ServiceValidationError(
+                        f"Query parameter {sc.get('header_or_param_name')!r} matching apiKey scheme "
+                        "must use a '{{var}}' placeholder."
+                    )
+                if loc == "query":
+                    credential_mapped = True
+            if loc == "cookie" and "cookie" in hdr_lower:
+                if _PLACEHOLDER_HEADER_RE.fullmatch(hdr_lower["cookie"].strip()) is None:
+                    raise ServiceValidationError(
+                        "Header 'Cookie' matching apiKey cookie scheme must use a '{{var}}' placeholder."
+                    )
+                credential_mapped = True
+
+    if not credential_mapped:
+        return [
+            f"Operation {op_info.get('operation_id')!r} declares security scheme(s) "
+            "but no matching credential placeholder is mapped."
+        ]
+    return []
 
 
 def compute_transitions_sha256(transitions: tuple[Any, ...]) -> str:
@@ -111,19 +222,14 @@ class BindingBridgeService:
             )
         return target
 
-    def export_mapping_template(
+    def _build_verified_template(
         self,
-        project_root: str | Path,
+        root: Path,
         *,
         candidate_name: str,
         import_name: str,
         contract_name: str,
-        output_path: str | Path,
     ) -> dict[str, Any]:
-        """Verify full M20 chain and write a deterministic unresolved mapping template."""
-        handle = self._open_handle(project_root)
-        root = handle.root_path
-
         # 1. Load bundle & verify contract staleness is CURRENT
         bundle = self._contracts.load_import_bundle(root, import_name)
         staleness = self._contracts.check_import_staleness(
@@ -169,10 +275,7 @@ class BindingBridgeService:
                 f"Candidate model {candidate_name!r} must have a StateModel with at least one transition."
             )
 
-        # 5. Validate output path before any write (never overwrite; never inside protected dirs)
-        target = self._ensure_safe_output_path(root, output_path)
-
-        # 6. Build deterministic template (no matching, scoring, suggestions, or new timestamps)
+        # 5. Build deterministic template (no matching, scoring, suggestions, or new timestamps)
         ops_by_id = {op.operation_id: op for op in contract.operations}
         sec_by_name = {s.name: s for s in contract.security_schemes}
 
@@ -216,7 +319,7 @@ class BindingBridgeService:
             )
 
         transitions_sha = compute_transitions_sha256(candidate.model.transitions)
-        template: dict[str, Any] = {
+        return {
             "schema_version": BINDING_MAPPING_SCHEMA_VERSION,
             "candidate_id": candidate.candidate_id,
             "candidate_version": candidate.candidate_version,
@@ -241,8 +344,230 @@ class BindingBridgeService:
             ],
         }
 
+    def export_mapping_template(
+        self,
+        project_root: str | Path,
+        *,
+        candidate_name: str,
+        import_name: str,
+        contract_name: str,
+        output_path: str | Path,
+    ) -> dict[str, Any]:
+        """Verify full M20 chain and write a deterministic unresolved mapping template."""
+        handle = self._open_handle(project_root)
+        root = handle.root_path
+        template = self._build_verified_template(
+            root,
+            candidate_name=candidate_name,
+            import_name=import_name,
+            contract_name=contract_name,
+        )
+        target = self._ensure_safe_output_path(root, output_path)
         try:
             write_atomic_json_file(target, template, overwrite=False)
         except ProjectError as exc:
             raise ServiceValidationError(str(exc)) from exc
         return template
+
+    def record_mapping(
+        self,
+        project_root: str | Path,
+        *,
+        candidate_name: str,
+        import_name: str,
+        contract_name: str,
+        filled_template_path: str | Path,
+        reviewer_id: str,
+        record_name: str,
+        confirm: bool,
+    ) -> tuple[BindingMappingRecord, Path, tuple[str, ...]]:
+        """Validate a human-filled mapping template and persist an immutable record in approvals/."""
+        if confirm is not True:
+            raise ServiceApprovalError(
+                "Recording a binding mapping requires explicit confirm=True."
+            )
+        handle = self._open_handle(project_root)
+        root = handle.root_path
+
+        expected = self._build_verified_template(
+            root,
+            candidate_name=candidate_name,
+            import_name=import_name,
+            contract_name=contract_name,
+        )
+        filled = _read_strict_json(Path(filled_template_path))
+
+        # Every field except 'decisions' must match the freshly rebuilt template exactly
+        if set(filled.keys()) != set(expected.keys()):
+            raise ServiceValidationError(
+                "Filled mapping template fields do not match the expected verified template."
+            )
+        for key in expected:
+            if key == "decisions":
+                continue
+            if filled[key] != expected[key]:
+                raise ServiceApprovalError(
+                    f"Filled mapping template field {key!r} does not match freshly verified template."
+                )
+
+        raw_decisions = filled.get("decisions")
+        if not isinstance(raw_decisions, list):
+            raise ServiceValidationError("Filled mapping template 'decisions' must be a list.")
+
+        expected_tids = {d["transition_id"] for d in expected["decisions"]}
+        ops_by_id = {op["operation_id"]: op for op in expected["operations"]}
+
+        seen_tids: set[str] = set()
+        parsed_decisions: list[MappingDecision] = []
+        warnings: list[str] = []
+
+        for entry in raw_decisions:
+            if not isinstance(entry, dict):
+                raise ServiceValidationError("Each decision entry must be a JSON object.")
+            unknown = set(entry.keys()) - _DECISION_ENTRY_KEYS
+            if unknown:
+                raise ServiceValidationError(
+                    f"Unknown field(s) in mapping decision: {sorted(unknown)}."
+                )
+            tid = entry.get("transition_id")
+            if not isinstance(tid, str) or tid not in expected_tids:
+                raise ServiceValidationError(
+                    f"Unknown transition_id {tid!r} not present in verified candidate model."
+                )
+            if tid in seen_tids:
+                raise ServiceValidationError(f"Duplicate mapping decision for transition_id {tid!r}.")
+            seen_tids.add(tid)
+
+            dec_val = entry.get("decision")
+            if dec_val not in {"mapped", "unmapped"}:
+                raise ServiceApprovalError(
+                    f"Decision for transition {tid!r} must be 'mapped' or 'unmapped' (got {dec_val!r})."
+                )
+            dec_kind = MappingDecisionKind(dec_val)
+
+            if dec_kind is MappingDecisionKind.MAPPED:
+                op_id = entry.get("operation_id")
+                if not isinstance(op_id, str) or op_id not in ops_by_id:
+                    raise ServiceValidationError(
+                        f"Transition {tid!r} references unknown operation_id {op_id!r}."
+                    )
+                op_info = ops_by_id[op_id]
+                valid_drafts = op_info["valid_payload_draft_ids"]
+                pd_id = entry.get("payload_draft_id")
+                if valid_drafts:
+                    if not isinstance(pd_id, str) or pd_id not in valid_drafts:
+                        raise ServiceValidationError(
+                            f"Transition {tid!r} must select payload_draft_id from approved valid drafts."
+                        )
+                elif pd_id is not None:
+                    raise ServiceValidationError(
+                        f"Transition {tid!r} must set payload_draft_id to null (operation has no valid drafts)."
+                    )
+
+                p_params = entry.get("path_params", {})
+                if not isinstance(p_params, dict):
+                    raise ServiceValidationError(f"path_params for {tid!r} must be an object.")
+                expected_pnames = set(op_info["path_param_names"])
+                if set(p_params.keys()) != expected_pnames:
+                    raise ServiceValidationError(
+                        f"path_params keys for transition {tid!r} must equal {sorted(expected_pnames)}."
+                    )
+
+                q_params = entry.get("query_params", {})
+                hdrs = entry.get("headers", {})
+                if not isinstance(q_params, dict) or not isinstance(hdrs, dict):
+                    raise ServiceValidationError(
+                        f"query_params and headers for {tid!r} must be objects."
+                    )
+                warnings.extend(_check_operation_security(op_info, hdrs, q_params))
+
+                try:
+                    parsed_decisions.append(
+                        MappingDecision(
+                            transition_id=tid,
+                            decision=dec_kind,
+                            operation_id=op_id,
+                            payload_draft_id=pd_id,
+                            path_params=p_params,
+                            query_params=q_params,
+                            headers=hdrs,
+                            extract_vars=entry.get("extract_vars", {}),
+                        )
+                    )
+                except ValueError as exc:
+                    raise ServiceValidationError(str(exc)) from exc
+            else:
+                try:
+                    parsed_decisions.append(
+                        MappingDecision(
+                            transition_id=tid,
+                            decision=dec_kind,
+                            operation_id=entry.get("operation_id"),
+                            payload_draft_id=entry.get("payload_draft_id"),
+                            path_params=entry.get("path_params", {}),
+                            query_params=entry.get("query_params", {}),
+                            headers=entry.get("headers", {}),
+                            extract_vars=entry.get("extract_vars", {}),
+                        )
+                    )
+                except ValueError as exc:
+                    raise ServiceValidationError(str(exc)) from exc
+
+        missing = sorted(expected_tids - seen_tids)
+        if missing:
+            raise ServiceValidationError(
+                f"Missing mapping decision(s) for transition(s): {missing}."
+            )
+
+        try:
+            record = BindingMappingRecord(
+                candidate_id=expected["candidate_id"],
+                candidate_version=expected["candidate_version"],
+                transitions_sha256=expected["transitions_sha256"],
+                import_name=expected["import_name"],
+                import_content_sha256=expected["import_content_sha256"],
+                contract_id=expected["contract_id"],
+                contract_sha256=expected["contract_sha256"],
+                reviewer_id=reviewer_id,
+                reviewed_at=datetime.now(timezone.utc),
+                decisions=tuple(parsed_decisions),
+            )
+        except ValueError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        try:
+            saved = save_artifact(
+                root,
+                ArtifactCategory.APPROVALS,
+                record_name,
+                serialize_binding_mapping(record),
+                schema_version=BINDING_MAPPING_SCHEMA_VERSION,
+                overwrite=False,
+            )
+        except ProjectError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+
+        return record, saved, tuple(warnings)
+
+    def load_mapping(
+        self,
+        project_root: str | Path,
+        record_name: str,
+    ) -> BindingMappingRecord:
+        """Load and strictly verify a persisted ``BindingMappingRecord`` from approvals/."""
+        handle = self._open_handle(project_root)
+        root = handle.root_path
+        if not artifact_exists(root, ArtifactCategory.APPROVALS, record_name):
+            raise ServiceNotFoundError(f"Binding mapping record {record_name!r} not found.")
+        try:
+            payload = load_artifact(
+                root,
+                ArtifactCategory.APPROVALS,
+                record_name,
+                expected_schema_version=BINDING_MAPPING_SCHEMA_VERSION,
+            )
+            return deserialize_binding_mapping(payload)
+        except (ProjectError, ValueError) as exc:
+            raise ServiceValidationError(
+                f"Invalid binding mapping record {record_name!r}: {exc}"
+            ) from exc
