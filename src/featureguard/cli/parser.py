@@ -1238,4 +1238,72 @@ def build_parser() -> argparse.ArgumentParser:
     ct_icheck.add_argument("--contract", dest="contract_name", default=None, help="Explicit contract artifact name.")
     ct_icheck.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    # featureguard mapping {template,record,show,export-drafts}
+    mp_parser = subparsers.add_parser(
+        "mapping",
+        formatter_class=_RAW_HELP,
+        help="Bridge approved OpenAPI import bundles to pending_approval ActionBinding drafts (M22).",
+        description=(
+            "Explicit human-gated M20 -> M6 binding mapping workflow.\n"
+            "Important: exported ActionBinding drafts are always 'pending_approval' and\n"
+            "require 'featureguard bindings import --file <path>' plus explicit human approval."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard mapping template --candidate cand --import imp --contract api --out tmpl.json\n"
+            "  featureguard mapping record --candidate cand --import imp --contract api --file filled.json --reviewer alice --name map_v1 --confirm\n"
+            "  featureguard mapping show map_v1\n"
+            "  featureguard mapping export-drafts --mapping map_v1 --candidate cand --contract api --out drafts.json"
+        ),
+    )
+    mp_sub = mp_parser.add_subparsers(dest="mapping_command", metavar="SUBCOMMAND")
+
+    mp_tmpl = mp_sub.add_parser(
+        "template",
+        formatter_class=_RAW_HELP,
+        help="Export a verified, unresolved mapping template JSON.",
+        epilog="Example:\n  featureguard mapping template --candidate cand --import imp --contract api --out tmpl.json",
+    )
+    mp_tmpl.add_argument("--candidate", dest="candidate_name", required=True, help="Saved candidate model artifact name.")
+    mp_tmpl.add_argument("--import", dest="import_name", required=True, help="Saved approved import bundle name.")
+    mp_tmpl.add_argument("--contract", dest="contract_name", required=True, help="Saved contract artifact name.")
+    mp_tmpl.add_argument("--out", dest="out_path", required=True, help="Output JSON file path (must not exist).")
+    mp_tmpl.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    mp_rec = mp_sub.add_parser(
+        "record",
+        formatter_class=_RAW_HELP,
+        help="Validate and persist a human-reviewed BindingMappingRecord in approvals/.",
+        epilog="Example:\n  featureguard mapping record --candidate cand --import imp --contract api --file filled.json --reviewer alice --name map_v1 --confirm",
+    )
+    mp_rec.add_argument("--candidate", dest="candidate_name", required=True, help="Saved candidate model artifact name.")
+    mp_rec.add_argument("--import", dest="import_name", required=True, help="Saved approved import bundle name.")
+    mp_rec.add_argument("--contract", dest="contract_name", required=True, help="Saved contract artifact name.")
+    mp_rec.add_argument("--file", dest="file_path", required=True, help="Filled mapping template JSON file path.")
+    mp_rec.add_argument("--reviewer", required=True, help="Reviewer attribution identifier.")
+    mp_rec.add_argument("--name", dest="record_name", required=True, help="Mapping record artifact name.")
+    mp_rec.add_argument("--confirm", action="store_true", help="Explicit confirmation required to record mapping.")
+    mp_rec.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    mp_show = mp_sub.add_parser(
+        "show",
+        formatter_class=_RAW_HELP,
+        help="Show a persisted BindingMappingRecord from approvals/.",
+        epilog="Example:\n  featureguard mapping show map_v1",
+    )
+    mp_show.add_argument("record_name", help="Saved binding mapping record name.")
+    mp_show.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    mp_exp = mp_sub.add_parser(
+        "export-drafts",
+        formatter_class=_RAW_HELP,
+        help="Export pending_approval ActionBinding drafts (requires 'bindings import' and human approval).",
+        epilog="Example:\n  featureguard mapping export-drafts --mapping map_v1 --candidate cand --contract api --out drafts.json",
+    )
+    mp_exp.add_argument("--mapping", dest="mapping_name", required=True, help="Saved binding mapping record name.")
+    mp_exp.add_argument("--candidate", dest="candidate_name", required=True, help="Saved candidate model artifact name.")
+    mp_exp.add_argument("--contract", dest="contract_name", required=True, help="Saved contract artifact name.")
+    mp_exp.add_argument("--out", dest="out_path", required=True, help="Output JSON file path (must not exist).")
+    mp_exp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     return parser

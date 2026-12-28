@@ -27,6 +27,7 @@ from featureguard.cli.commands import (
     handle_contract,
     handle_coverage_analyze,
     handle_dashboard,
+    handle_mapping,
     handle_config_init,
     handle_config_show,
     handle_config_validate,
@@ -68,6 +69,7 @@ from featureguard.cli.output import OutputWriter
 from featureguard.cli.parser import build_parser
 from featureguard.llm.base import LLMProvider
 from featureguard.services import (
+    BindingBridgeService,
     CandidateService,
     CodeIntelService,
     ContractService,
@@ -256,6 +258,7 @@ def main(
     cov_svc = CoverageService(requirement_service=req_svc, verification_service=ver_svc)
     diff_svc = VerificationDiffService(verification_service=ver_svc, coverage_service=cov_svc)
     ct_svc = ContractService()
+    bridge_svc = BindingBridgeService(contract_service=ct_svc, model_service=mod_svc)
 
     try:
         if args.command == "init":
@@ -518,6 +521,13 @@ def main(
             return handle_contract(
                 args,
                 contract_service=ct_svc,
+                output=output,
+                cwd=cwd,
+            )
+        if args.command == "mapping":
+            return handle_mapping(
+                args,
+                bridge_service=bridge_svc,
                 output=output,
                 cwd=cwd,
             )
