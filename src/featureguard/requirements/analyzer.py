@@ -19,6 +19,7 @@ from featureguard.requirements.models import (
     SourceSpan,
 )
 from featureguard.requirements.prompts import (
+    EXTRACTION_JSON_SCHEMA,
     PROMPT_VERSION,
     SCHEMA_VERSION,
     build_extraction_prompts,
@@ -146,11 +147,45 @@ def _parse_status(value: object) -> RequirementStatus:
         raise RequirementExtractionError(f"Invalid requirement status {value!r}.") from exc
 
 
+_MAX_EXCERPT_ERROR_CHARS = 200
+
+
+def _format_rejected_excerpt(excerpt: str) -> str:
+    # Lazy import avoids circular dependency:
+    # oracle.models -> requirements.models -> requirements.analyzer -> explainer -> oracle.models
+    from featureguard.explainer.explainer import sanitize_evidence_text
+
+    sanitized, _ = sanitize_evidence_text(excerpt, _MAX_EXCERPT_ERROR_CHARS)
+    return repr(sanitized)
+
+
+def _resolve_span_with_context(
+    normalized_text: str,
+    section: TextSection,
+    excerpt: str,
+    *,
+    field_path: str,
+) -> SourceSpan:
+    try:
+        return resolve_unique_span_in_section(
+            normalized_text,
+            section.char_start,
+            section.char_end,
+            excerpt,
+        )
+    except GroundingValidationError as exc:
+        raise GroundingValidationError(
+            f"Section {section.section_id}, field {field_path}: {exc} "
+            f"Rejected excerpt: {_format_rejected_excerpt(excerpt)}"
+        ) from exc
+
+
 def _resolve_optional_span(
     raw_excerpt: object,
     normalized_text: str,
     section: TextSection,
     *,
+    field_path: str,
     fallback_text: str | None = None,
     require_for_explicit: bool = False,
 ) -> SourceSpan | None:
@@ -158,20 +193,26 @@ def _resolve_optional_span(
         if not require_for_explicit:
             return None
         if fallback_text:
-            return resolve_unique_span_in_section(
+            return _resolve_span_with_context(
                 normalized_text,
-                section.char_start,
-                section.char_end,
+                section,
                 fallback_text,
+                field_path=field_path,
             )
-        raise RequirementExtractionError("EXPLICIT claim requires a verbatim source excerpt.")
+        raise RequirementExtractionError(
+            f"Section {section.section_id}, field {field_path}: "
+            "EXPLICIT claim requires a verbatim source excerpt."
+        )
     if not isinstance(raw_excerpt, str) or not raw_excerpt.strip():
-        raise RequirementExtractionError("Claim excerpt, when provided, must be a non-empty string.")
-    return resolve_unique_span_in_section(
+        raise RequirementExtractionError(
+            f"Section {section.section_id}, field {field_path}: "
+            "Claim excerpt, when provided, must be a non-empty string."
+        )
+    return _resolve_span_with_context(
         normalized_text,
-        section.char_start,
-        section.char_end,
+        section,
         raw_excerpt,
+        field_path=field_path,
     )
 
 
@@ -194,6 +235,7 @@ def _parse_claim(
         raw.get("excerpt"),
         normalized_text,
         section,
+        field_path=f"{field_name}.excerpt",
         fallback_text=cleaned_text,
         require_for_explicit=(provenance is ProvenanceKind.EXPLICIT),
     )
@@ -280,6 +322,8 @@ def _parse_invariant(
     invariant_id: str,
     normalized_text: str,
     section: TextSection,
+    *,
+    field_path: str,
 ) -> Invariant:
     if not isinstance(raw, dict):
         raise RequirementExtractionError("Invariant entry must be a JSON object.")
@@ -297,6 +341,7 @@ def _parse_invariant(
         raw.get("excerpt"),
         normalized_text,
         section,
+        field_path=f"{field_path}.excerpt",
         fallback_text=cleaned_desc,
         require_for_explicit=(provenance is ProvenanceKind.EXPLICIT),
     )
@@ -354,41 +399,49 @@ def _parse_section_payload(
             raise RequirementExtractionError(
                 f"requirements[{idx}].excerpt must be a non-empty string."
             )
-        req_span = resolve_unique_span_in_section(
+        req_span = _resolve_span_with_context(
             normalized_text,
-            section.char_start,
-            section.char_end,
+            section,
             req_excerpt,
+            field_path=f"requirements[{idx}].excerpt",
         )
 
         raw_actor = raw_req.get("actor")
         actor = (
             None
             if raw_actor is None
-            else _parse_claim(raw_actor, normalized_text, section, field_name="actor")
+            else _parse_claim(
+                raw_actor,
+                normalized_text,
+                section,
+                field_name=f"requirements[{idx}].actor",
+            )
         )
         preconditions = _parse_claim_list(
             raw_req.get("preconditions"),
             normalized_text,
             section,
-            field_name="preconditions",
+            field_name=f"requirements[{idx}].preconditions",
             max_claims=limits.max_claims_per_field,
         )
         action = _parse_claim(
-            raw_req.get("action"), normalized_text, section, field_name="action"
+            raw_req.get("action"),
+            normalized_text,
+            section,
+            field_name=f"requirements[{idx}].action",
         )
         outcomes = _parse_claim_list(
             raw_req.get("expected_outcomes"),
             normalized_text,
             section,
-            field_name="expected_outcomes",
+            field_name=f"requirements[{idx}].expected_outcomes",
             max_claims=limits.max_claims_per_field,
         )
         constraints = _parse_claim_list(
             raw_req.get("constraints"),
             normalized_text,
             section,
-            field_name="constraints",
+            field_name=f"requirements[{idx}].constraints",
             max_claims=limits.max_claims_per_field,
         )
 
@@ -402,7 +455,13 @@ def _parse_section_payload(
                 f"invariants exceeds max_invariants_per_section ({limits.max_invariants_per_section})."
             )
         invariants = tuple(
-            _parse_invariant(inv, f"INV-LOCAL-{idx + 1}-{j + 1}", normalized_text, section)
+            _parse_invariant(
+                inv,
+                f"INV-LOCAL-{idx + 1}-{j + 1}",
+                normalized_text,
+                section,
+                field_path=f"requirements[{idx}].invariants[{j}]",
+            )
             for j, inv in enumerate(raw_invs)
         )
 
@@ -463,7 +522,13 @@ def _parse_section_payload(
             f"global_invariants exceeds max_invariants_per_section ({limits.max_invariants_per_section})."
         )
     global_invs = [
-        _parse_invariant(inv, f"INV-GLOBAL-{j + 1}", normalized_text, section)
+        _parse_invariant(
+            inv,
+            f"INV-GLOBAL-{j + 1}",
+            normalized_text,
+            section,
+            field_path=f"global_invariants[{j}]",
+        )
         for j, inv in enumerate(raw_global_invs)
     ]
 
@@ -490,6 +555,8 @@ def _extract_section_with_repair(
                     system_prompt=system_prompt,
                     user_prompt=current_user_prompt,
                     response_format="json",
+                    response_schema=EXTRACTION_JSON_SCHEMA,
+                    think=False,
                     temperature=temperature,
                 )
             )

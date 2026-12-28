@@ -182,8 +182,12 @@ class OllamaProvider:
             "stream": False,
             "options": {"temperature": request.temperature},
         }
-        if request.response_format == "json":
+        if request.response_schema is not None:
+            payload["format"] = dict(request.response_schema)
+        elif request.response_format == "json":
             payload["format"] = "json"
+        if request.think is not None:
+            payload["think"] = request.think
 
         effective_timeout = (
             request.timeout_s if request.timeout_s is not None else self._config.timeout_s

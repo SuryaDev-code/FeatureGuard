@@ -14,7 +14,11 @@ from featureguard.requirements.clarifications import (
     apply_clarifications,
 )
 from featureguard.requirements.config import RequirementAnalysisLimits
-from featureguard.requirements.prompts import PROMPT_VERSION, SCHEMA_VERSION
+from featureguard.requirements.prompts import (
+    EXTRACTION_JSON_SCHEMA,
+    PROMPT_VERSION,
+    SCHEMA_VERSION,
+)
 from featureguard.requirements.models import (
     AmbiguityFlag,
     AtomicRequirement,
@@ -48,6 +52,7 @@ __all__ = [
     "ClarificationInput",
     "ClarificationRecord",
     "EvaluabilityKind",
+    "EXTRACTION_JSON_SCHEMA",
     "ExpectedBehaviourSpec",
     "GroundingValidationError",
     "Invariant",

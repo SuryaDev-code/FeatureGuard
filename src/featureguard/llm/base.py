@@ -1,8 +1,9 @@
 """Provider-neutral LLM request, response, error, and protocol definitions."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 class LLMError(Exception):
@@ -28,6 +29,8 @@ class LLMRequest:
     user_prompt: str
     system_prompt: str = ""
     response_format: str | None = "json"
+    response_schema: Mapping[str, Any] | None = None
+    think: bool | None = None
     temperature: float = 0.0
     timeout_s: float | None = None
 
@@ -40,6 +43,10 @@ class LLMRequest:
             raise ValueError(
                 f"Unsupported response_format {self.response_format!r}: expected 'json', 'text', or None."
             )
+        if self.response_schema is not None and not isinstance(self.response_schema, Mapping):
+            raise ValueError("response_schema must be a mapping or None.")
+        if self.think is not None and not isinstance(self.think, bool):
+            raise ValueError("think must be a bool or None.")
         if isinstance(self.temperature, bool) or not isinstance(self.temperature, (int, float)):
             raise ValueError("temperature must be a finite number between 0.0 and 2.0.")
         temp = float(self.temperature)

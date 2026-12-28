@@ -503,6 +503,71 @@ class TestOllamaProvider(unittest.TestCase):
         self.assertIsNone(legacy_resp.finish_reason)
         self.assertFalse(legacy_resp.truncated)
 
+    def test_payload_with_response_schema_and_think_flag(self) -> None:
+        captured: dict[str, object] = {}
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["ok"],
+            "properties": {"ok": {"type": "boolean"}},
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["payload"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": '{"ok": true}'}, "done": True},
+            )
+
+        provider = OllamaProvider(
+            LLMConfig(model="qwen3.5:4b"),
+            transport=_TrackingMockTransport(handler),
+        )
+        provider.generate(
+            LLMRequest(
+                user_prompt="Hi",
+                response_format="json",
+                response_schema=schema,
+                think=False,
+            )
+        )
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["format"], schema)
+        self.assertIs(payload["think"], False)
+
+    def test_payload_omits_think_and_keeps_json_format_when_unset(self) -> None:
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["payload"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": '{"ok": true}'}, "done": True},
+            )
+
+        provider = OllamaProvider(
+            LLMConfig(model="llama3.2:3b"),
+            transport=_TrackingMockTransport(handler),
+        )
+        provider.generate(LLMRequest(user_prompt="Hi"))
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        self.assertEqual(
+            set(payload.keys()),
+            {"model", "messages", "stream", "options", "format"},
+        )
+        self.assertEqual(payload["format"], "json")
+        self.assertNotIn("think", payload)
+
+    def test_request_validation_rejects_bad_schema_and_think(self) -> None:
+        with self.assertRaises(ValueError):
+            LLMRequest(user_prompt="Hi", response_schema="not-a-mapping")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            LLMRequest(user_prompt="Hi", think="false")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            LLMRequest(user_prompt="Hi", think=0)  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

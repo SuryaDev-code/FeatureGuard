@@ -5,8 +5,10 @@ import unittest
 
 from featureguard.llm.base import LLMRequest, LLMResponse, LLMTimeoutError
 from featureguard.requirements import (
+    EXTRACTION_JSON_SCHEMA,
     PROMPT_VERSION,
     SCHEMA_VERSION,
+    EvaluabilityKind,
     ProvenanceKind,
     RequirementAnalysisLimits,
     RequirementExtractionError,
@@ -17,6 +19,13 @@ from featureguard.requirements import (
     compute_text_hashes,
     sectionize_text,
     validate_spec,
+)
+from featureguard.requirements.analyzer import (
+    _AMBIGUITY_KEYS,
+    _CLAIM_KEYS,
+    _INVARIANT_KEYS,
+    _REQ_KEYS,
+    _TOP_LEVEL_KEYS,
 )
 from featureguard.requirements.prompts import build_extraction_prompts, build_repair_prompt
 
@@ -634,6 +643,164 @@ class TestAnalyzeRequirementsPipeline(unittest.TestCase):
         repaired = build_repair_prompt(usr_p, long_err)
         self.assertIn(json.dumps(long_err[:500], ensure_ascii=False), repaired)
         self.assertNotIn("E" * 600, repaired)
+
+    def test_extraction_schema_matches_parser_keys_and_enums(self) -> None:
+        self.assertIs(EXTRACTION_JSON_SCHEMA["additionalProperties"], False)
+        self.assertEqual(set(EXTRACTION_JSON_SCHEMA["properties"].keys()), _TOP_LEVEL_KEYS)
+        self.assertEqual(set(EXTRACTION_JSON_SCHEMA["required"]), _TOP_LEVEL_KEYS)
+
+        req_schema = EXTRACTION_JSON_SCHEMA["properties"]["requirements"]["items"]
+        self.assertIs(req_schema["additionalProperties"], False)
+        self.assertEqual(set(req_schema["properties"].keys()), _REQ_KEYS)
+        self.assertEqual(set(req_schema["required"]), _REQ_KEYS)
+
+        # actor is nullable; action is NOT nullable
+        actor_any_of = req_schema["properties"]["actor"]["anyOf"]
+        self.assertIn({"type": "null"}, actor_any_of)
+        action_schema = req_schema["properties"]["action"]
+        self.assertEqual(action_schema["type"], "object")
+        self.assertNotIn("anyOf", action_schema)
+
+        # Claim keys and provenance enum (no 'clarified')
+        self.assertIs(action_schema["additionalProperties"], False)
+        self.assertEqual(set(action_schema["properties"].keys()), _CLAIM_KEYS)
+        self.assertEqual(set(action_schema["required"]), _CLAIM_KEYS)
+        expected_prov = [p.value for p in ProvenanceKind if p is not ProvenanceKind.CLARIFIED]
+        self.assertEqual(action_schema["properties"]["provenance"]["enum"], expected_prov)
+        self.assertNotIn("clarified", action_schema["properties"]["provenance"]["enum"])
+
+        # Ambiguity keys
+        amb_schema = req_schema["properties"]["ambiguities"]["items"]
+        self.assertIs(amb_schema["additionalProperties"], False)
+        self.assertEqual(set(amb_schema["properties"].keys()), _AMBIGUITY_KEYS)
+        self.assertEqual(set(amb_schema["required"]), _AMBIGUITY_KEYS)
+
+        # Invariant keys and enums (no 'clarified')
+        inv_schema = req_schema["properties"]["invariants"]["items"]
+        self.assertIs(inv_schema["additionalProperties"], False)
+        self.assertEqual(set(inv_schema["properties"].keys()), _INVARIANT_KEYS)
+        self.assertEqual(set(inv_schema["required"]), _INVARIANT_KEYS)
+        self.assertEqual(inv_schema["properties"]["provenance"]["enum"], expected_prov)
+        self.assertEqual(
+            inv_schema["properties"]["evaluability"]["enum"],
+            [e.value for e in EvaluabilityKind],
+        )
+        self.assertEqual(
+            req_schema["properties"]["status"]["enum"],
+            [s.value for s in RequirementStatus],
+        )
+
+        # Prompt rule 5 explicitly requires character-for-character verbatim copying
+        sec = sectionize_text("GET /api/health returns 200.")[0]
+        sys_p, _ = build_extraction_prompts(sec)
+        self.assertIn("character for character", sys_p)
+        self.assertIn("no words dropped", sys_p)
+
+    def test_analyzer_sends_schema_and_think_false_on_first_and_repair_calls(self) -> None:
+        text = "REQ-001: GET /api/health returns 200."
+        valid_json = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "Health check",
+                        "excerpt": text,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": "GET /api/health",
+                            "provenance": "explicit",
+                            "excerpt": "GET /api/health",
+                        },
+                        "expected_outcomes": [
+                            {
+                                "text": "returns 200",
+                                "provenance": "explicit",
+                                "excerpt": "returns 200",
+                            }
+                        ],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "clear",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        provider = _FakeLLMProvider(["not-json", valid_json])
+        analyze_requirements(text, provider, max_repair_attempts=1)
+        self.assertEqual(len(provider.requests), 2)
+        for req in provider.requests:
+            self.assertEqual(req.response_schema, EXTRACTION_JSON_SCHEMA)
+            self.assertIs(req.think, False)
+
+    def test_dropped_word_excerpt_rejected_with_section_field_and_excerpt(self) -> None:
+        text = "REQ-002: A POST to /api/projects/open without a CSRF token is refused with 403."
+        section_id = sectionize_text(text)[0].section_id
+        dropped_word_excerpt = "POST /api/projects/open"
+        bad_payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "CSRF protection",
+                        "excerpt": text,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": dropped_word_excerpt,
+                            "provenance": "explicit",
+                            "excerpt": dropped_word_excerpt,
+                        },
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        with self.assertRaises(RequirementExtractionError) as ctx:
+            analyze_requirements(text, _FakeLLMProvider([bad_payload]), max_repair_attempts=0)
+        msg = str(ctx.exception)
+        self.assertIn(section_id, msg)
+        self.assertIn("requirements[0].action.excerpt", msg)
+        self.assertIn(dropped_word_excerpt, msg)
+
+    def test_rejected_excerpt_error_redacts_secrets_and_truncates(self) -> None:
+        text = "REQ-001: GET /api/health returns 200."
+        long_secret_excerpt = "Bearer supersecrettoken123 " + ("x" * 260)
+        bad_payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "Health",
+                        "excerpt": long_secret_excerpt,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": "GET /api/health",
+                            "provenance": "explicit",
+                            "excerpt": "GET /api/health",
+                        },
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        with self.assertRaises(RequirementExtractionError) as ctx:
+            analyze_requirements(text, _FakeLLMProvider([bad_payload]), max_repair_attempts=0)
+        msg = str(ctx.exception)
+        self.assertIn("requirements[0].excerpt", msg)
+        self.assertNotIn("supersecrettoken123", msg)
+        self.assertIn("<REDACTED>", msg)
+        self.assertNotIn("x" * 210, msg)
 
 
 if __name__ == "__main__":
