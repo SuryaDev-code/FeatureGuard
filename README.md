@@ -185,5 +185,5 @@ Global flags (before the subcommand):
 - [`docs/submission/emergency_submission_checkpoint.md`](docs/submission/emergency_submission_checkpoint.md) — ESC-1 readiness tracker & freeze procedure
 - [`docs/submission/demo_script.md`](docs/submission/demo_script.md) — Reproducible Student Management demonstration script
 - [`docs/submission/architecture.md`](docs/submission/architecture.md) — Mermaid architecture diagram & trust boundaries
-- [`docs/architecture/`](docs/architecture/) — Detailed M10, M11, M18, M19, and M20 specifications
+- [`docs/architecture/`](docs/architecture/) — Detailed M10, M11, M18, M19, M20, M21, and [M22](docs/architecture/m22_binding_bridge_architecture.md) specifications
 - [`examples/README.md`](examples/README.md) — Student Management sample applications
