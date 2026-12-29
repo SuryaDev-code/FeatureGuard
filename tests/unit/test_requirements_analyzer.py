@@ -802,6 +802,208 @@ class TestAnalyzeRequirementsPipeline(unittest.TestCase):
         self.assertIn("<REDACTED>", msg)
         self.assertNotIn("x" * 210, msg)
 
+    def test_shared_claim_excerpt_resolves_inside_each_parent_requirement(self) -> None:
+        line1 = "REQ-002: A POST to /api/projects/open without a CSRF token is refused with 403."
+        line2 = "REQ-003: A request with a non-loopback Origin header is refused with 403."
+        text = f"{line1}\n\n{line2}"
+        shared = "is refused with 403"
+
+        payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "CSRF protection",
+                        "excerpt": line1,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": "A POST to /api/projects/open",
+                            "provenance": "explicit",
+                            "excerpt": "A POST to /api/projects/open",
+                        },
+                        "expected_outcomes": [
+                            {"text": shared, "provenance": "explicit", "excerpt": shared}
+                        ],
+                        "constraints": [],
+                        "invariants": [
+                            {
+                                "description": shared,
+                                "provenance": "explicit",
+                                "evaluability": "human_readable_only",
+                                "structured_condition": None,
+                                "excerpt": shared,
+                            }
+                        ],
+                        "status": "clear",
+                        "ambiguities": [],
+                    },
+                    {
+                        "title": "Origin check",
+                        "excerpt": line2,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": "A request with a non-loopback Origin header",
+                            "provenance": "explicit",
+                            "excerpt": "A request with a non-loopback Origin header",
+                        },
+                        "expected_outcomes": [
+                            {"text": shared, "provenance": "explicit", "excerpt": shared}
+                        ],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "clear",
+                        "ambiguities": [],
+                    },
+                ],
+                "global_invariants": [],
+            }
+        )
+        spec = analyze_requirements(text, _FakeLLMProvider([payload]), max_repair_attempts=0)
+        self.assertEqual(len(spec.requirements), 2)
+
+        r1, r2 = spec.requirements
+        s1 = r1.expected_outcomes[0].source_span
+        s2 = r2.expected_outcomes[0].source_span
+        inv1 = r1.invariants[0].source_span
+        assert s1 is not None and s2 is not None and inv1 is not None
+
+        expected_s1 = text.index(shared)
+        expected_s2 = text.index(shared, expected_s1 + 1)
+        self.assertEqual((s1.char_start, s1.char_end), (expected_s1, expected_s1 + len(shared)))
+        self.assertEqual((s1.line_start, s1.line_end), (1, 1))
+        self.assertEqual((inv1.char_start, inv1.char_end), (expected_s1, expected_s1 + len(shared)))
+        self.assertEqual((s2.char_start, s2.char_end), (expected_s2, expected_s2 + len(shared)))
+        self.assertEqual((s2.line_start, s2.line_end), (3, 3))
+
+    def test_claim_excerpt_twice_inside_one_requirement_rejected(self) -> None:
+        text = "A user can retry and retry again."
+        payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "Retry",
+                        "excerpt": text,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {"text": "retry", "provenance": "explicit", "excerpt": "retry"},
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        with self.assertRaises(RequirementExtractionError) as ctx:
+            analyze_requirements(text, _FakeLLMProvider([payload]), max_repair_attempts=0)
+        msg = str(ctx.exception)
+        self.assertIn("requirements[0].action.excerpt", msg)
+        self.assertIn("ambiguous", msg.lower())
+        self.assertIn("parent requirement", msg)
+
+    def test_claim_excerpt_outside_parent_unique_in_section_allowed(self) -> None:
+        precond = "User must be logged in."
+        req_line = "A user can view their profile."
+        text = f"{precond}\n{req_line}"
+        payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "View profile",
+                        "excerpt": req_line,
+                        "actor": None,
+                        "preconditions": [
+                            {"text": precond, "provenance": "explicit", "excerpt": precond}
+                        ],
+                        "action": {
+                            "text": "view their profile",
+                            "provenance": "explicit",
+                            "excerpt": "view their profile",
+                        },
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        spec = analyze_requirements(text, _FakeLLMProvider([payload]), max_repair_attempts=0)
+        span = spec.requirements[0].preconditions[0].source_span
+        assert span is not None
+        self.assertEqual((span.char_start, span.char_end), (0, len(precond)))
+        self.assertEqual((span.line_start, span.line_end), (1, 1))
+
+    def test_claim_excerpt_outside_parent_repeated_in_section_rejected(self) -> None:
+        text = "Shared rule.\nShared rule.\nA user can view their profile."
+        payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "View profile",
+                        "excerpt": "A user can view their profile.",
+                        "actor": None,
+                        "preconditions": [
+                            {
+                                "text": "Shared rule.",
+                                "provenance": "explicit",
+                                "excerpt": "Shared rule.",
+                            }
+                        ],
+                        "action": {
+                            "text": "view their profile",
+                            "provenance": "explicit",
+                            "excerpt": "view their profile",
+                        },
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        with self.assertRaises(RequirementExtractionError) as ctx:
+            analyze_requirements(text, _FakeLLMProvider([payload]), max_repair_attempts=0)
+        self.assertIn("multiple locations within the section", str(ctx.exception))
+
+    def test_misquoted_claim_excerpt_rejected(self) -> None:
+        text = "REQ-001: GET /api/health returns 200."
+        payload = json.dumps(
+            {
+                "requirements": [
+                    {
+                        "title": "Health",
+                        "excerpt": text,
+                        "actor": None,
+                        "preconditions": [],
+                        "action": {
+                            "text": "GET /api/health",
+                            "provenance": "explicit",
+                            "excerpt": "GET /api/healthz",
+                        },
+                        "expected_outcomes": [],
+                        "constraints": [],
+                        "invariants": [],
+                        "status": "needs_clarification",
+                        "ambiguities": [],
+                    }
+                ],
+                "global_invariants": [],
+            }
+        )
+        with self.assertRaises(RequirementExtractionError) as ctx:
+            analyze_requirements(text, _FakeLLMProvider([payload]), max_repair_attempts=0)
+        self.assertIn("not found in the referenced section", str(ctx.exception))
+        self.assertIn("GET /api/healthz", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

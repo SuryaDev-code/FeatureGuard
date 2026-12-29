@@ -165,7 +165,25 @@ def _resolve_span_with_context(
     excerpt: str,
     *,
     field_path: str,
+    parent_span: SourceSpan | None = None,
 ) -> SourceSpan:
+    if parent_span is not None:
+        parent_slice = normalized_text[parent_span.char_start : parent_span.char_end]
+        first = parent_slice.find(excerpt)
+        if first != -1:
+            second = parent_slice.find(excerpt, first + 1)
+            if second != -1:
+                raise GroundingValidationError(
+                    f"Section {section.section_id}, field {field_path}: "
+                    "Ambiguous source excerpt: matches multiple locations within the parent requirement. "
+                    f"Rejected excerpt: {_format_rejected_excerpt(excerpt)}"
+                )
+            return resolve_unique_span_in_section(
+                normalized_text,
+                parent_span.char_start,
+                parent_span.char_end,
+                excerpt,
+            )
     try:
         return resolve_unique_span_in_section(
             normalized_text,
@@ -186,6 +204,7 @@ def _resolve_optional_span(
     section: TextSection,
     *,
     field_path: str,
+    parent_span: SourceSpan | None = None,
     fallback_text: str | None = None,
     require_for_explicit: bool = False,
 ) -> SourceSpan | None:
@@ -198,6 +217,7 @@ def _resolve_optional_span(
                 section,
                 fallback_text,
                 field_path=field_path,
+                parent_span=parent_span,
             )
         raise RequirementExtractionError(
             f"Section {section.section_id}, field {field_path}: "
@@ -213,6 +233,7 @@ def _resolve_optional_span(
         section,
         raw_excerpt,
         field_path=field_path,
+        parent_span=parent_span,
     )
 
 
@@ -222,6 +243,7 @@ def _parse_claim(
     section: TextSection,
     *,
     field_name: str,
+    parent_span: SourceSpan | None = None,
 ) -> ProvenancedClaim:
     if not isinstance(raw, dict):
         raise RequirementExtractionError(f"{field_name} must be a JSON object.")
@@ -236,6 +258,7 @@ def _parse_claim(
         normalized_text,
         section,
         field_path=f"{field_name}.excerpt",
+        parent_span=parent_span,
         fallback_text=cleaned_text,
         require_for_explicit=(provenance is ProvenanceKind.EXPLICIT),
     )
@@ -253,6 +276,7 @@ def _parse_claim_list(
     *,
     field_name: str,
     max_claims: int,
+    parent_span: SourceSpan | None = None,
 ) -> tuple[ProvenancedClaim, ...]:
     if raw_list is None:
         return ()
@@ -266,7 +290,11 @@ def _parse_claim_list(
     seen: set[tuple[str, ProvenanceKind]] = set()
     for idx, item in enumerate(raw_list):
         claim = _parse_claim(
-            item, normalized_text, section, field_name=f"{field_name}[{idx}]"
+            item,
+            normalized_text,
+            section,
+            field_name=f"{field_name}[{idx}]",
+            parent_span=parent_span,
         )
         key = (claim.text, claim.provenance)
         if key in seen:
@@ -324,6 +352,7 @@ def _parse_invariant(
     section: TextSection,
     *,
     field_path: str,
+    parent_span: SourceSpan | None = None,
 ) -> Invariant:
     if not isinstance(raw, dict):
         raise RequirementExtractionError("Invariant entry must be a JSON object.")
@@ -342,6 +371,7 @@ def _parse_invariant(
         normalized_text,
         section,
         field_path=f"{field_path}.excerpt",
+        parent_span=parent_span,
         fallback_text=cleaned_desc,
         require_for_explicit=(provenance is ProvenanceKind.EXPLICIT),
     )
@@ -415,6 +445,7 @@ def _parse_section_payload(
                 normalized_text,
                 section,
                 field_name=f"requirements[{idx}].actor",
+                parent_span=req_span,
             )
         )
         preconditions = _parse_claim_list(
@@ -423,12 +454,14 @@ def _parse_section_payload(
             section,
             field_name=f"requirements[{idx}].preconditions",
             max_claims=limits.max_claims_per_field,
+            parent_span=req_span,
         )
         action = _parse_claim(
             raw_req.get("action"),
             normalized_text,
             section,
             field_name=f"requirements[{idx}].action",
+            parent_span=req_span,
         )
         outcomes = _parse_claim_list(
             raw_req.get("expected_outcomes"),
@@ -436,6 +469,7 @@ def _parse_section_payload(
             section,
             field_name=f"requirements[{idx}].expected_outcomes",
             max_claims=limits.max_claims_per_field,
+            parent_span=req_span,
         )
         constraints = _parse_claim_list(
             raw_req.get("constraints"),
@@ -443,6 +477,7 @@ def _parse_section_payload(
             section,
             field_name=f"requirements[{idx}].constraints",
             max_claims=limits.max_claims_per_field,
+            parent_span=req_span,
         )
 
         raw_invs = raw_req.get("invariants")
@@ -461,6 +496,7 @@ def _parse_section_payload(
                 normalized_text,
                 section,
                 field_path=f"requirements[{idx}].invariants[{j}]",
+                parent_span=req_span,
             )
             for j, inv in enumerate(raw_invs)
         )
