@@ -1,5 +1,6 @@
 """Secret-safe report export service (M8.2)."""
 
+from collections.abc import Sequence
 from pathlib import Path
 import re
 
@@ -9,17 +10,69 @@ from featureguard.project import (
     FEATUREGUARD_COMPAT_VERSION,
     ProjectError,
     ProjectNotFoundError,
+    list_artifacts,
     open_project,
     save_artifact,
     write_atomic_json_file,
 )
-from featureguard.services.errors import ServiceNotFoundError, ServiceValidationError
+from featureguard.services.errors import ServiceError, ServiceNotFoundError, ServiceValidationError
 from featureguard.services.models import DOMAIN_SERIALIZATION_VERSION, RunRecord
+from featureguard.services.requirement_service import RequirementReviewService
 from featureguard.services.serialization import serialize_run_record
 from featureguard.services.verdict_explainer import explain_verification_report
 from featureguard.services.verification_service import VerificationService
 
 _SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MAX_REQ_TEXT_CHARS = 300
+
+
+def dedupe_diagnostics(diagnostics: Sequence[object]) -> list[tuple[object, int]]:
+    """Preserve order while collapsing identical diagnostics into (diagnostic, count)."""
+    ordered: list[tuple[object, int]] = []
+    index_by_key: dict[tuple[str, str, str, str], int] = {}
+    for diag in diagnostics:
+        key = (
+            str(diag.severity.value),  # type: ignore[attr-defined]
+            str(diag.module),  # type: ignore[attr-defined]
+            str(diag.code),  # type: ignore[attr-defined]
+            str(diag.message),  # type: ignore[attr-defined]
+        )
+        if key in index_by_key:
+            pos = index_by_key[key]
+            existing, count = ordered[pos]
+            ordered[pos] = (existing, count + 1)
+        else:
+            index_by_key[key] = len(ordered)
+            ordered.append((diag, 1))
+    return ordered
+
+
+def _load_matching_requirement_texts(
+    project_root: Path | None,
+    record: RunRecord,
+) -> dict[str, str] | None:
+    """Return secret-redacted, bounded requirement text map only if spec hashes match."""
+    if project_root is None or record.spec_id is None or record.spec_hashes is None:
+        return None
+    req_svc = RequirementReviewService()
+    try:
+        names = list_artifacts(project_root, ArtifactCategory.REQUIREMENTS)
+    except ProjectError:
+        return None
+    for info in names:
+        try:
+            spec = req_svc.load_spec(project_root, info.name)
+        except ServiceError:
+            continue
+        if (
+            spec.spec_id == record.spec_id
+            and (spec.original_text_sha256, spec.normalized_text_sha256) == record.spec_hashes
+        ):
+            return {
+                req.requirement_id: _safe_text(req.source_span.excerpt, _MAX_REQ_TEXT_CHARS)
+                for req in spec.requirements
+            }
+    return None
 
 
 def _safe_text(text: str, max_chars: int = 500) -> str:
@@ -105,11 +158,13 @@ class ReportService:
             raise ServiceValidationError(str(exc)) from exc
 
         record = self._verification_service.load_run(handle.root_path, run_name)
+        req_texts = _load_matching_requirement_texts(handle.root_path, record)
         payload = {
             "featureguard_version": FEATUREGUARD_COMPAT_VERSION,
             "schema_version": DOMAIN_SERIALIZATION_VERSION,
             "run_record": serialize_run_record(record),
             "verdict_summary": explain_verification_report(record),
+            "requirement_texts": req_texts,
         }
 
         if output_path is not None:
@@ -135,7 +190,12 @@ class ReportService:
         except ProjectError as exc:
             raise ServiceValidationError(str(exc)) from exc
 
-    def render_run_markdown(self, record: RunRecord) -> str:
+    def render_run_markdown(
+        self,
+        record: RunRecord,
+        *,
+        requirement_texts: dict[str, str] | None = None,
+    ) -> str:
         """Render a secret-safe Markdown report separating M4 verdicts from M7.5B explanation."""
         cand_label = (
             f"{_safe_text(record.candidate_id, 80)} (v{record.candidate_version})"
@@ -143,9 +203,9 @@ class ReportService:
             else "N/A"
         )
         lines: list[str] = [
-            f"# FeatureGuard Verification Report: {_safe_text(record.workflow_id, 120)}",
+            f"# SpecTrace Verification Report: {_safe_text(record.workflow_id, 120)}",
             "",
-            f"- **FeatureGuard Version**: `{FEATUREGUARD_COMPAT_VERSION}`",
+            f"- **SpecTrace Version**: `{FEATUREGUARD_COMPAT_VERSION}`",
             f"- **Project ID**: `{_safe_text(record.project_id, 80)}`",
             f"- **Workflow Status**: `{record.status.value}`",
             f"- **Spec ID**: `{_safe_text(record.spec_id or 'N/A', 80)}`",
@@ -173,14 +233,21 @@ class ReportService:
             req_exps = verdict_summary.get("requirement_explanations") or []
             for exp_item in req_exps:
                 counts = exp_item.get("assertion_counts") or {}
+                req_id_str = str(exp_item["requirement_id"])
                 lines.append(
-                    f"- `{_safe_text(str(exp_item['requirement_id']), 64)}`: "
+                    f"- `{_safe_text(req_id_str, 64)}`: "
                     f"verdict=`{exp_item['oracle_verdict']}`, "
                     f"status=`{exp_item['implementation_status']}`, "
                     f"assertions=(passed={counts.get('passed', 0)}, "
                     f"failed={counts.get('failed', 0)}, "
                     f"unverified={counts.get('unverified', 0)})"
                 )
+                if requirement_texts is not None and req_id_str in requirement_texts:
+                    lines.append(f"  - **Requirement Text**: {requirement_texts[req_id_str]}")
+                else:
+                    lines.append(
+                        "  - **Requirement Text**: unavailable (matching specification hashes not found)"
+                    )
                 lines.append(f"  - **Explanation**: {_safe_text(str(exp_item['explanation']), 400)}")
                 for ev in (exp_item.get("unmet_assertions") or [])[:3]:
                     cit = f" [{_safe_text(str(ev['citation']), 120)}]" if ev.get("citation") else ""
@@ -220,10 +287,11 @@ class ReportService:
 
         if record.diagnostics:
             lines.extend(["", "## Diagnostics"])
-            for diag in record.diagnostics:
+            for diag, count in dedupe_diagnostics(record.diagnostics):
+                suffix = f" (x{count})" if count > 1 else ""
                 lines.append(
-                    f"- [{diag.severity.value}] `{_safe_text(diag.module, 40)}`: "
-                    f"`{_safe_text(diag.code, 64)}` - {_safe_text(diag.message, 300)}"
+                    f"- [{diag.severity.value}] `{_safe_text(diag.module, 40)}`: "  # type: ignore[attr-defined]
+                    f"`{_safe_text(diag.code, 64)}` - {_safe_text(diag.message, 300)}{suffix}"  # type: ignore[attr-defined]
                 )
 
         lines.extend(["", "## AI-GENERATED EXPLANATION (Non-Authoritative)"])
@@ -261,7 +329,8 @@ class ReportService:
             raise ServiceValidationError(str(exc)) from exc
 
         record = self._verification_service.load_run(handle.root_path, run_name)
-        markdown = self.render_run_markdown(record)
+        req_texts = _load_matching_requirement_texts(handle.root_path, record)
+        markdown = self.render_run_markdown(record, requirement_texts=req_texts)
 
         if output_path is not None:
             out_path = self._resolve_output_path(

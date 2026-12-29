@@ -104,6 +104,12 @@ def handle_model_generate(
         if provider_factory is not None
         else project_service.build_local_provider(project_path, model=model_override)
     )
+    if provider_factory is None:
+        resolved = project_service.open_project(project_path).resolved_config
+        active_model = model_override or resolved.model
+        output.stderr_line(
+            f"[INFO] Waiting for local model '{active_model}' (timeout {resolved.ollama_timeout_s:g}s)..."
+        )
     candidate_name = getattr(args, "candidate_name", "candidate_model") or "candidate_model"
     overwrite = bool(getattr(args, "overwrite", False))
 
@@ -507,13 +513,38 @@ def handle_model_approve(
 
     is_fully_approved = bool(approval_res.verification.is_valid)
     if is_fully_approved:
-        approve_steps = [
-            GuidanceStep(
-                priority="info",
-                message="Candidate approved; generate an ActionBinding template for its transitions next.",
-                command=f"featureguard bindings init --candidate {candidate_name} --out bindings.json",
-            )
-        ]
+        existing_bindings = model_service.find_bindings_for_candidate(project_path, candidate_name)
+        approved_matches = [n for n, st in existing_bindings if st == "approved"]
+        pending_matches = [n for n, st in existing_bindings if st == "pending_approval"]
+        if approved_matches:
+            bname = approved_matches[0]
+            approve_steps = [
+                GuidanceStep(
+                    priority="info",
+                    message=f"Candidate approved; approved bindings '{bname}' already exist.",
+                    command=f"featureguard verify --candidate {candidate_name} --bindings {bname} --target <url>",
+                )
+            ]
+        elif pending_matches:
+            bname = pending_matches[0]
+            approve_steps = [
+                GuidanceStep(
+                    priority="info",
+                    message=(
+                        f"Candidate approved; pending bindings '{bname}' already exist. "
+                        "Approve and import them before running verify."
+                    ),
+                    command=f"featureguard bindings show {bname}",
+                )
+            ]
+        else:
+            approve_steps = [
+                GuidanceStep(
+                    priority="info",
+                    message="Candidate approved; generate an ActionBinding template for its transitions next.",
+                    command=f"featureguard bindings init --candidate {candidate_name} --out bindings.json",
+                )
+            ]
     else:
         approve_steps = [
             GuidanceStep(

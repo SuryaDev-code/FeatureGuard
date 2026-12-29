@@ -20,6 +20,7 @@ from featureguard.contracts.binding_bridge import (
     _validate_query_params,
 )
 from featureguard.contracts.import_bundle import FORBIDDEN_SECRET_KEYS
+from featureguard.project.storage import validate_safe_relative_name
 from featureguard.project import (
     ArtifactCategory,
     ProjectError,
@@ -291,11 +292,23 @@ class StatelessChecksService:
             raise ServiceValidationError("candidate_name must be a non-empty string.")
         if not isinstance(bindings_name, str) or not bindings_name.strip():
             raise ServiceValidationError("bindings_name must be a non-empty string.")
+        try:
+            validate_safe_relative_name(candidate_name, label="candidate_name")
+        except ProjectError as exc:
+            raise ServiceValidationError(f"Invalid candidate_name: {exc}") from exc
+        try:
+            validate_safe_relative_name(bindings_name, label="bindings_name")
+        except ProjectError as exc:
+            raise ServiceValidationError(f"Invalid bindings_name: {exc}") from exc
 
         root, spec = self._load_spec(Path(project_root), spec_name)
         handle = open_project(root)
         target_bindings_out = self._safe_output_path(root, bindings_out)
 
+        if not target_bindings_out.parent.is_dir():
+            raise ServiceValidationError(
+                f"Output folder for --bindings-out does not exist: {target_bindings_out.parent}"
+            )
         if artifact_exists(root, ArtifactCategory.MODELS, candidate_name):
             raise ServiceValidationError(
                 f"Candidate model {candidate_name!r} already exists; refusing to overwrite."
@@ -526,9 +539,10 @@ class StatelessChecksService:
             approval_fingerprint=approval_fp,
         )
 
-        # Persist only after every validation succeeded.
+        # Persist only after every validation succeeded; clean up only newly created files on failure.
+        created_paths: list[Path] = []
         try:
-            save_artifact(
+            model_path = save_artifact(
                 root,
                 ArtifactCategory.MODELS,
                 candidate_name,
@@ -536,23 +550,38 @@ class StatelessChecksService:
                 schema_version=DOMAIN_SERIALIZATION_VERSION,
                 overwrite=False,
             )
-            self._models.save_bindings(
+            created_paths.append(model_path)
+            bindings_path = self._models.save_bindings(
                 root,
                 bindings_map,
                 bindings_name=bindings_name,
                 overwrite=False,
             )
+            if isinstance(bindings_path, Path):
+                created_paths.append(bindings_path)
+            else:
+                created_paths.append(root / ArtifactCategory.BINDINGS.value / f"{bindings_name}.json")
             bindings_payload = {
                 "action_bindings": serialize_action_bindings(bindings_map),
                 "initial_setup": None,
             }
             write_atomic_json_file(target_bindings_out, bindings_payload, overwrite=False)
-        except ProjectError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+            created_paths.append(target_bindings_out)
+        except Exception as exc:
+            for p in reversed(created_paths):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            if isinstance(exc, ProjectError):
+                raise ServiceValidationError(str(exc)) from exc
+            raise
 
         approved_bindings_name = f"{bindings_name}_approved"
         next_commands = [
-            f"featureguard model approve {candidate_name} --spec {spec_name} --reviewer {reviewer_id.strip()}",
+            f"featureguard model approve {candidate_name} --spec {spec_name} --export-template assessments.json",
+            f"Review assessments.json (set decision='confirm'), then: featureguard model approve {candidate_name} --spec {spec_name} --reviewer {reviewer_id.strip()} --assessments-file assessments.json",
             f"Edit {target_bindings_out} to set approval_status to 'approved', then: featureguard bindings import --file {target_bindings_out} --name {approved_bindings_name}",
             f"featureguard verify --spec {spec_name} --candidate {candidate_name} --approval approval --bindings {approved_bindings_name} --target <url>",
         ]

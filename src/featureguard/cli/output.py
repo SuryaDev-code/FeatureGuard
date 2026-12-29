@@ -75,6 +75,9 @@ class OutputWriter:
         )
         self._write_line(self._stdout, encoded)
 
+    def stderr_line(self, message: str) -> None:
+        self._write_line(self._stderr, message)
+
     def error(self, message: str, *, hint: str | None = None) -> None:
         self._write_line(self._stderr, f"[ERROR] {message}")
         if hint:

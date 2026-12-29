@@ -21,6 +21,7 @@ from featureguard.project import (
 )
 from featureguard.services.errors import (
     ServiceApprovalError,
+    ServiceError,
     ServiceExecutionError,
     ServiceNotFoundError,
     ServiceValidationError,
@@ -533,6 +534,39 @@ class ModelReviewService:
             )
         except ProjectError as exc:
             raise ServiceValidationError(str(exc)) from exc
+
+    def find_bindings_for_candidate(
+        self,
+        project_root: str | Path,
+        candidate_name: str,
+    ) -> list[tuple[str, str]]:
+        """Return ``(bindings_name, status)`` for bindings covering a candidate's transitions."""
+        try:
+            cand = self.load_candidate(project_root, candidate_name)
+        except ServiceError:
+            return []
+        if cand.model is None or not cand.model.transitions:
+            return []
+        cand_tids = {t.transition_id for t in cand.model.transitions}
+        matches: list[tuple[str, str]] = []
+        try:
+            names = list_artifacts(project_root, ArtifactCategory.BINDINGS)
+        except ProjectError:
+            return []
+        for info in names:
+            bname = info.name
+            try:
+                bmap, _ = self.load_bindings(project_root, bname)
+            except ServiceError:
+                continue
+            if not cand_tids.issubset(bmap.keys()):
+                continue
+            statuses = {bmap[tid].approval_status.value for tid in cand_tids}
+            if statuses == {"approved"}:
+                matches.append((bname, "approved"))
+            elif "pending_approval" in statuses:
+                matches.append((bname, "pending_approval"))
+        return matches
 
     def load_bindings(
         self,

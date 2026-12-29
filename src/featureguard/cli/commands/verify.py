@@ -11,6 +11,7 @@ from featureguard.cli.errors import CLIError, ExitCode
 from featureguard.cli.guidance import GuidanceStep, serialize_guidance
 from featureguard.cli.output import OutputWriter
 from featureguard.services import ProjectService, VerificationService, explain_verification_report
+from featureguard.services.report_service import dedupe_diagnostics
 
 
 def _sanitize_target_url(url: str | None) -> str | None:
@@ -202,12 +203,13 @@ def handle_verify(
                 ),
                 "diagnostics": [
                     {
-                        "code": d.code,
-                        "severity": d.severity.value,
-                        "module": d.module,
-                        "message": d.message,
+                        "code": d.code,  # type: ignore[attr-defined]
+                        "severity": d.severity.value,  # type: ignore[attr-defined]
+                        "module": d.module,  # type: ignore[attr-defined]
+                        "message": d.message,  # type: ignore[attr-defined]
+                        "count": count,
                     }
-                    for d in record.diagnostics
+                    for d, count in dedupe_diagnostics(record.diagnostics)
                 ],
                 "explanation_requested": record.explanation_requested,
                 "explanation_available": explanation_available,
@@ -241,9 +243,14 @@ def handle_verify(
 
         if record.diagnostics:
             output.heading("Diagnostics")
-            for diag in record.diagnostics:
-                level = "fail" if diag.severity.value == "error" else "warn"
-                output.status_line(level, f"[{diag.module}:{diag.code}] {diag.message}")
+            for diag, count in dedupe_diagnostics(record.diagnostics):
+                sev = diag.severity.value  # type: ignore[attr-defined]
+                level = "fail" if sev == "error" else ("warn" if sev == "warning" else "info")
+                suffix = f" (x{count})" if count > 1 else ""
+                output.status_line(
+                    level,
+                    f"[{diag.module}:{diag.code}] {diag.message}{suffix}",  # type: ignore[attr-defined]
+                )
 
         output.heading("AI-GENERATED EXPLANATION (Non-Authoritative)")
         if explanation_available:

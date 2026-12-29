@@ -77,6 +77,12 @@ def handle_requirements_analyze(
         if provider_factory is not None
         else project_service.build_local_provider(project_path, model=model_override)
     )
+    if provider_factory is None:
+        resolved = project_service.open_project(project_path).resolved_config
+        active_model = model_override or resolved.model
+        output.stderr_line(
+            f"[INFO] Waiting for local model '{active_model}' (timeout {resolved.ollama_timeout_s:g}s)..."
+        )
 
     spec_name = getattr(args, "spec_name", "spec") or "spec"
     spec_id = getattr(args, "spec_id", None)

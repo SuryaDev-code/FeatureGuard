@@ -231,6 +231,9 @@ def main(
     except SystemExit as exc:
         code = exc.code
         return int(code) if isinstance(code, int) else int(ExitCode.INVALID_USAGE)
+    except KeyboardInterrupt:
+        output.stderr_line("Interrupted.")
+        return 130
     except CLIError as exc:
         output.error(exc.message)
         return int(exc.exit_code)
@@ -544,6 +547,9 @@ def main(
 
         parser.print_help(file=stdout)
         return int(ExitCode.INVALID_USAGE)
+    except KeyboardInterrupt:
+        output.stderr_line("Interrupted.")
+        return 130
     except CLIError as exc:
         return _emit_cli_error(output, exc.message, exc.exit_code, exc.hint)
     except ServiceError as exc:
