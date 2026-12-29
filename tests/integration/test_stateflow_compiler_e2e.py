@@ -398,6 +398,149 @@ class TestStateFlowCompilerE2E(unittest.TestCase):
             self.assertEqual(req_res.verdict, OracleVerdictKind.INSUFFICIENT_EVIDENCE)
             self.assertEqual(req_res.implementation_status, ImplementationStatus.UNVERIFIED)
 
+    def test_e2e_stateless_model_compile_run_oracle_and_origin_header(self) -> None:
+        received_origins: list[str | None] = []
+
+        class _StatelessServer:
+            def __init__(self, *, wrong_status: bool = False) -> None:
+                self._wrong_status = wrong_status
+
+                class _Handler(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        origin = self.headers.get("Origin")
+                        received_origins.append(origin)
+                        if self._outer._wrong_status:
+                            code = 500
+                        elif origin and "evil.example" in origin:
+                            code = 403
+                        else:
+                            code = 200
+                        body = json.dumps({"ok": code == 200}).encode("utf-8")
+                        self.send_response(code)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, format: str, *args: object) -> None:
+                        return
+
+                _Handler._outer = self  # type: ignore[attr-defined]
+                self._httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+                self.base_url = f"http://127.0.0.1:{self._httpd.server_port}"
+                self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+            def __enter__(self) -> "_StatelessServer":
+                self._thread.start()
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+                self._thread.join(timeout=2)
+
+        text = "REQ-001: GET /api/health returns 200.\nREQ-002: Non-loopback Origin header returns 403."
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        s1 = SourceSpan(9, 36, 1, 1, text[9:36])
+        s2_start = text.index("Non-loopback")
+        s2_end = s2_start + len("Non-loopback Origin header returns 403.")
+        s2 = SourceSpan(s2_start, s2_end, 2, 2, text[s2_start:s2_end])
+        req1 = AtomicRequirement(
+            requirement_id="REQ-001",
+            title="Health",
+            actor=None,
+            preconditions=(),
+            action=ProvenancedClaim("GET /api/health", ProvenanceKind.EXPLICIT, SourceSpan(9, 24, 1, 1, text[9:24])),
+            expected_outcomes=(ProvenancedClaim("returns 200", ProvenanceKind.EXPLICIT, SourceSpan(25, 36, 1, 1, text[25:36])),),
+            constraints=(),
+            invariants=(),
+            source_span=s1,
+            status=RequirementStatus.CLEAR,
+        )
+        r2_act_start = text.index("Non-loopback")
+        r2_act_end = r2_act_start + len("Non-loopback Origin header")
+        r2_out_start = text.index("returns 403")
+        r2_out_end = r2_out_start + len("returns 403")
+        req2 = AtomicRequirement(
+            requirement_id="REQ-002",
+            title="Origin check",
+            actor=None,
+            preconditions=(),
+            action=ProvenancedClaim("Non-loopback Origin header", ProvenanceKind.EXPLICIT, SourceSpan(r2_act_start, r2_act_end, 2, 2, text[r2_act_start:r2_act_end])),
+            expected_outcomes=(ProvenancedClaim("returns 403", ProvenanceKind.EXPLICIT, SourceSpan(r2_out_start, r2_out_end, 2, 2, text[r2_out_start:r2_out_end])),),
+            constraints=(),
+            invariants=(),
+            source_span=s2,
+            status=RequirementStatus.CLEAR,
+        )
+        spec = ExpectedBehaviourSpec("spec-stateless-e2e", digest, digest, (req1, req2))
+
+        model = StateModel(
+            model_id="SM-stateless-e2e",
+            spec_id=spec.spec_id,
+            entities=(),
+            variables=(),
+            transitions=(
+                StateTransition(
+                    "T-health",
+                    "Health",
+                    None,
+                    _ref("REQ-001", "action"),
+                    expected_statuses=(ExpectedStatusSpec(200, _ref("REQ-001", "expected_outcomes[0]")),),
+                ),
+                StateTransition(
+                    "T-origin",
+                    "Origin rejected",
+                    None,
+                    _ref("REQ-002", "action"),
+                    expected_statuses=(ExpectedStatusSpec(403, _ref("REQ-002", "expected_outcomes[0]")),),
+                ),
+            ),
+        )
+        bindings = {
+            "T-health": ActionBinding(
+                transition_id="T-health",
+                method="GET",
+                path_template="/api/health",
+                approval_status=BindingApprovalStatus.APPROVED,
+                origin=BindingOrigin.USER_EXPLICIT,
+            ),
+            "T-origin": ActionBinding(
+                transition_id="T-origin",
+                method="GET",
+                path_template="/api/health",
+                headers={"Origin": "https://evil.example"},
+                approval_status=BindingApprovalStatus.APPROVED,
+                origin=BindingOrigin.USER_EXPLICIT,
+            ),
+        }
+
+        graph = build_dependency_graph(model, spec=spec)
+        gen = generate_scenarios(model, graph, spec=spec)
+        self.assertTrue(gen.is_valid)
+        self.assertEqual(len(gen.scenarios), 2)
+        bundle = compile_scenarios(gen.scenarios, model, spec, bindings)
+        self.assertTrue(bundle.is_valid)
+        assert bundle.combined_oracle_mapping is not None
+
+        received_origins.clear()
+        with _StatelessServer(wrong_status=False) as srv:
+            traces = {
+                seq_id: run_sequence(srv.base_url, seq, allow_loopback=True)
+                for seq_id, seq in bundle.sequences.items()
+            }
+        report_ok = evaluate_spec(spec, bundle.combined_oracle_mapping, bundle.sequences, traces)
+        self.assertEqual(report_ok.overall_verdict, OracleVerdictKind.PASS)
+        self.assertIn("https://evil.example", received_origins)
+
+        with _StatelessServer(wrong_status=True) as srv:
+            traces_fail = {
+                seq_id: run_sequence(srv.base_url, seq, allow_loopback=True)
+                for seq_id, seq in bundle.sequences.items()
+            }
+        report_fail = evaluate_spec(spec, bundle.combined_oracle_mapping, bundle.sequences, traces_fail)
+        self.assertEqual(report_fail.overall_verdict, OracleVerdictKind.FAIL)
+
 
 if __name__ == "__main__":
     unittest.main()

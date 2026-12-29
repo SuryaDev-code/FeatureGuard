@@ -78,6 +78,7 @@ from featureguard.stateflow.dependencies import (
 from featureguard.stateflow.generator import (
     ScenarioGenerationResult,
     generate_scenarios,
+    is_authoritative_stateless_transition,
 )
 from featureguard.stateflow.model_builder import (
     StateModelBuildIssue,
@@ -222,6 +223,7 @@ __all__ = [
     "freeze_json_scalar",
     "freeze_json_value",
     "generate_scenarios",
+    "is_authoritative_stateless_transition",
     "modify_candidate_model",
     "reconcile_element_assessments",
     "simulate_transition",

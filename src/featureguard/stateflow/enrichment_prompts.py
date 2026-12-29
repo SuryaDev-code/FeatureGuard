@@ -27,7 +27,7 @@ from featureguard.stateflow.models import (
 )
 
 
-ENRICHMENT_PROMPT_VERSION = "sf-enrich-v1.0"
+ENRICHMENT_PROMPT_VERSION = "sf-enrich-v1.1"
 ENRICHMENT_SCHEMA_VERSION = "sf-enrich-schema-v1.0"
 
 _UNTRUSTED_SPEC_START = "<<<UNTRUSTED_REQUIREMENT_SPEC>>>"
@@ -372,8 +372,9 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _serialize_claim(claim: ProvenancedClaim) -> dict[str, str | None]:
+def _serialize_claim(claim: ProvenancedClaim, claim_ref: str) -> dict[str, str | None]:
     return {
+        "claim_ref": claim_ref,
         "text": claim.text,
         "provenance": claim.provenance.value,
         "clarification_id": claim.clarification_id,
@@ -388,20 +389,30 @@ def _spec_to_untrusted_payload(spec: ExpectedBehaviourSpec) -> str:
                 "requirement_id": req.requirement_id,
                 "title": req.title,
                 "status": req.status.value,
-                "actor": _serialize_claim(req.actor) if req.actor is not None else None,
-                "preconditions": [_serialize_claim(c) for c in req.preconditions],
-                "action": _serialize_claim(req.action),
-                "expected_outcomes": [_serialize_claim(c) for c in req.expected_outcomes],
-                "constraints": [_serialize_claim(c) for c in req.constraints],
+                "actor": _serialize_claim(req.actor, "actor") if req.actor is not None else None,
+                "preconditions": [
+                    _serialize_claim(c, f"preconditions[{i}]")
+                    for i, c in enumerate(req.preconditions)
+                ],
+                "action": _serialize_claim(req.action, "action"),
+                "expected_outcomes": [
+                    _serialize_claim(c, f"expected_outcomes[{i}]")
+                    for i, c in enumerate(req.expected_outcomes)
+                ],
+                "constraints": [
+                    _serialize_claim(c, f"constraints[{i}]")
+                    for i, c in enumerate(req.constraints)
+                ],
                 "invariants": [
                     {
+                        "claim_ref": f"invariants[{i}]",
                         "invariant_id": inv.invariant_id,
                         "description": inv.description,
                         "provenance": inv.provenance.value,
                         "evaluability": inv.evaluability.value,
                         "structured_condition": inv.structured_condition,
                     }
-                    for inv in req.invariants
+                    for i, inv in enumerate(req.invariants)
                 ],
                 "ambiguities": [
                     {"code": a.code, "message": a.message} for a in req.ambiguities
@@ -413,13 +424,14 @@ def _spec_to_untrusted_payload(spec: ExpectedBehaviourSpec) -> str:
         "requirements": reqs,
         "global_invariants": [
             {
+                "claim_ref": f"global_invariants[{i}]",
                 "invariant_id": inv.invariant_id,
                 "description": inv.description,
                 "provenance": inv.provenance.value,
                 "evaluability": inv.evaluability.value,
                 "structured_condition": inv.structured_condition,
             }
-            for inv in spec.global_invariants
+            for i, inv in enumerate(spec.global_invariants)
         ],
         "clarifications_applied": [
             {

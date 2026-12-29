@@ -62,7 +62,10 @@ from featureguard.stateflow.enrichment import (
     diagnose_approval_record,
     enrich_state_model,
 )
-from featureguard.stateflow.generator import generate_scenarios
+from featureguard.stateflow.generator import (
+    generate_scenarios,
+    is_authoritative_stateless_transition,
+)
 from featureguard.stateflow.model_builder import build_state_model
 from featureguard.stateflow.models import (
     ActionBinding,
@@ -1233,7 +1236,11 @@ def run_verification_workflow(
             diagnostics=tuple(diags),
         )
 
-    if not model.variables:
+    has_stateless_authoritative = (
+        not model.variables
+        and any(is_authoritative_stateless_transition(tr) for tr in model.transitions)
+    )
+    if not model.variables and not has_stateless_authoritative:
         diags.append(
             OrchestrationDiagnostic(
                 "SKELETON_MODEL_NO_TYPED_STATE",

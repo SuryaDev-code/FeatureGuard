@@ -1175,6 +1175,10 @@ def create_approval_record(
 
     if result.model is None or result.validation is None or not result.validation.is_valid:
         raise StateFlowEnrichmentError("Cannot approve a candidate without a valid StateModel.")
+    if not result.model.transitions:
+        raise StateFlowEnrichmentError(
+            "Cannot approve a candidate StateModel with zero transitions."
+        )
     if result.lifecycle_state not in {
         CandidateLifecycleState.VALIDATED,
         CandidateLifecycleState.AWAITING_REVIEW,

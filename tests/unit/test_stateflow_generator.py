@@ -587,6 +587,127 @@ class TestScenarioGenerator(unittest.TestCase):
             2,
         )
 
+    def test_stateless_authoritative_single_step_conditions(self) -> None:
+        from featureguard.stateflow.models import ExpectedStatusSpec
+
+        digest = hashlib.sha256(b"stateless-gen").hexdigest()
+        req = AtomicRequirement(
+            requirement_id="REQ-001",
+            title="Health and origin check",
+            actor=_claim("Client"),
+            preconditions=(),
+            action=_claim("GET /api/health"),
+            expected_outcomes=(
+                _claim("returns 200"),
+                _claim("inferred 418", ProvenanceKind.INFERRED),
+            ),
+            constraints=(),
+            invariants=(),
+            source_span=_span("GET /api/health"),
+            status=RequirementStatus.CLEAR,
+        )
+        spec = ExpectedBehaviourSpec("spec-stateless", digest, digest, (req,))
+        r_act_auth = _ref("REQ-001", "action")
+        r_act_inf = _ref("REQ-001", "expected_outcomes[1]", ProvenanceKind.INFERRED)
+        r_out_auth = _ref("REQ-001", "expected_outcomes[0]")
+        r_out_inf = _ref("REQ-001", "expected_outcomes[1]", ProvenanceKind.INFERRED)
+
+        # Eligible stateless transition (satisfies a, b, c)
+        t_ok = StateTransition(
+            transition_id="T-ok",
+            name="Health OK",
+            entity_name=None,
+            action_claim=r_act_auth,
+            expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+        )
+        # Missing (a): no expected status
+        t_no_status = StateTransition(
+            transition_id="T-no-status",
+            name="No status",
+            entity_name=None,
+            action_claim=r_act_auth,
+        )
+        # Missing (a): non-authoritative expected status
+        t_inf_status = StateTransition(
+            transition_id="T-inf-status",
+            name="Inferred status",
+            entity_name=None,
+            action_claim=r_act_auth,
+            expected_statuses=(ExpectedStatusSpec(418, r_out_inf),),
+        )
+        # Missing (b): non-authoritative action claim
+        t_inf_action = StateTransition(
+            transition_id="T-inf-action",
+            name="Inferred action",
+            entity_name=None,
+            action_claim=r_act_inf,
+            expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+        )
+        # Missing (c): precondition / mutation / lifecycle_effect / postcondition
+        # Use a separate model with no variables: precondition/postcondition referencing an entity/var
+        # are rejected by validate_state_model if var doesn't exist, so check lifecycle_effect directly
+        # (lifecycle_effect only needs entity_name) and check helper directly for pre/mut/post.
+        t_lifecycle = StateTransition(
+            transition_id="T-lifecycle",
+            name="Has lifecycle",
+            entity_name="Health",
+            action_claim=r_act_auth,
+            lifecycle_effect=EntityLifecycleEffect("Health", EntityLifecycleOp.CREATE, r_act_auth),
+            expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+        )
+
+        model = StateModel(
+            model_id="SM-stateless",
+            spec_id="spec-stateless",
+            entities=(StateEntity("E-health", "Health", (r_act_auth,)),),
+            variables=(),
+            transitions=(t_ok, t_no_status, t_inf_status, t_inf_action, t_lifecycle),
+        )
+        graph = build_dependency_graph(model, spec=spec)
+        res = generate_scenarios(model, graph, spec=spec)
+        self.assertTrue(res.is_valid)
+        self.assertEqual(len(res.scenarios), 1)
+        scn = res.scenarios[0]
+        self.assertTrue(scn.authoritative)
+        self.assertEqual(scn.category, ScenarioCategory.HAPPY_PATH)
+        self.assertEqual(len(scn.steps), 1)
+        self.assertEqual(scn.steps[0].transition_id, "T-ok")
+        self.assertTrue(scn.steps[0].authoritative)
+
+        # Also directly verify condition (c) rejects precondition, mutation, and postcondition
+        from featureguard.stateflow.generator import is_authoritative_stateless_transition
+
+        dummy_cond = StateCondition("C-1", "Health.up", ComparisonOp.EQ, True, r_act_auth)
+        dummy_mut = StateMutation("M-1", "Health.up", MutationOp.SET, r_act_auth, operand=True)
+        self.assertTrue(is_authoritative_stateless_transition(t_ok))
+        self.assertFalse(
+            is_authoritative_stateless_transition(
+                StateTransition(
+                    "T-pre", "Pre", None, r_act_auth,
+                    preconditions=(dummy_cond,),
+                    expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+                )
+            )
+        )
+        self.assertFalse(
+            is_authoritative_stateless_transition(
+                StateTransition(
+                    "T-mut", "Mut", None, r_act_auth,
+                    mutations=(dummy_mut,),
+                    expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+                )
+            )
+        )
+        self.assertFalse(
+            is_authoritative_stateless_transition(
+                StateTransition(
+                    "T-post", "Post", None, r_act_auth,
+                    postconditions=(dummy_cond,),
+                    expected_statuses=(ExpectedStatusSpec(200, r_out_auth),),
+                )
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

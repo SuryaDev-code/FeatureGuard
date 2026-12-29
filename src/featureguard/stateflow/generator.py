@@ -94,6 +94,21 @@ def _authoritative_checks_for_transition(
     return tuple(checks)
 
 
+def is_authoritative_stateless_transition(tr: StateTransition) -> bool:
+    """Return True for a stateless transition eligible for one single-step authoritative scenario."""
+    return (
+        tr.action_claim.provenance in _AUTHORITATIVE_PROVENANCES
+        and any(
+            s.source_claim.provenance in _AUTHORITATIVE_PROVENANCES
+            for s in tr.expected_statuses
+        )
+        and not tr.preconditions
+        and not tr.mutations
+        and tr.lifecycle_effect is None
+        and not tr.postconditions
+    )
+
+
 def _has_explicit_repeated_evidence(tr: StateTransition) -> bool:
     for ref in (
         *(c.source_claim for c in tr.preconditions),
@@ -272,6 +287,12 @@ def generate_scenarios(
     ):
         return ScenarioGenerationResult(issues=tuple(issues), is_valid=False)
 
+    sorted_transitions = sorted(model.transitions, key=lambda t: t.transition_id)
+    has_stateless_authoritative = (
+        not model.variables
+        and any(is_authoritative_stateless_transition(tr) for tr in sorted_transitions)
+    )
+
     # Skeleton model (e.g. M6.4 model_builder output with no typed variables)
     if not model.variables:
         issues.append(
@@ -283,10 +304,9 @@ def generate_scenarios(
                 "StateModel has no typed variables; no authoritative multi-step scenarios can be generated.",
             )
         )
-        if not include_diagnostic:
+        if not include_diagnostic and not has_stateless_authoritative:
             return ScenarioGenerationResult(issues=tuple(issues), is_valid=True)
 
-    sorted_transitions = sorted(model.transitions, key=lambda t: t.transition_id)
     proven_edges = [
         e for e in dependency_graph.edges if e.strength is DependencyStrength.PROVEN_ENABLING
     ]
@@ -313,14 +333,34 @@ def generate_scenarios(
 
     # A. Single-transition scenarios
     for tr in sorted_transitions:
-        raw_candidates.append(
-            _CandidateSpec(
-                transition_ids=(tr.transition_id,),
-                category=ScenarioCategory.HAPPY_PATH,
-                req_id=tr.action_claim.requirement_id,
-                allow_diagnostic=(not model.variables),
+        if not model.variables:
+            if is_authoritative_stateless_transition(tr):
+                raw_candidates.append(
+                    _CandidateSpec(
+                        transition_ids=(tr.transition_id,),
+                        category=ScenarioCategory.HAPPY_PATH,
+                        req_id=tr.action_claim.requirement_id,
+                        allow_diagnostic=False,
+                    )
+                )
+            elif include_diagnostic:
+                raw_candidates.append(
+                    _CandidateSpec(
+                        transition_ids=(tr.transition_id,),
+                        category=ScenarioCategory.HAPPY_PATH,
+                        req_id=tr.action_claim.requirement_id,
+                        allow_diagnostic=True,
+                    )
+                )
+        else:
+            raw_candidates.append(
+                _CandidateSpec(
+                    transition_ids=(tr.transition_id,),
+                    category=ScenarioCategory.HAPPY_PATH,
+                    req_id=tr.action_claim.requirement_id,
+                    allow_diagnostic=False,
+                )
             )
-        )
 
     if model.variables:
         # B. Proven dependency chains (with depth and cycle control)

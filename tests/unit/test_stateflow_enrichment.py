@@ -1083,6 +1083,87 @@ class TestEnrichmentProviderAndRepairSafety(unittest.TestCase):
         # Confirm serialized valid dict round-trips cleanly against schema fields
         self.assertTrue(set(raw_valid.keys()).issubset(set(schema["properties"].keys())))
 
+    def test_empty_model_cannot_be_approved(self) -> None:
+        spec, _ = _make_sample_spec()
+        empty_provider = _ScriptedFakeProvider(
+            [_resp(json.dumps({"entities": [], "variables": [], "transitions": [], "invariants": [], "gaps": []}))]
+        )
+        res = enrich_state_model(spec, empty_provider)
+        self.assertEqual(res.lifecycle_state, CandidateLifecycleState.AWAITING_REVIEW)
+        assert res.model is not None
+        self.assertEqual(res.model.transitions, ())
+        with self.assertRaises(StateFlowEnrichmentError) as ctx:
+            create_approval_record(res, spec, approved=True, reviewer_id="alice")
+        self.assertIn("zero transitions", str(ctx.exception).lower())
+
+    def test_enrichment_prompt_includes_valid_claim_refs(self) -> None:
+        import hashlib
+        from featureguard.requirements.models import EvaluabilityKind, Invariant
+        from featureguard.stateflow.enrichment_prompts import (
+            ENRICHMENT_PROMPT_VERSION,
+            build_enrichment_prompts,
+        )
+        from featureguard.stateflow.validator import _validate_claim_ref_against_spec
+
+        self.assertEqual(ENRICHMENT_PROMPT_VERSION, "sf-enrich-v1.1")
+        text = "User must be logged in. A user gets 200 and rate limit applies."
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        span = SourceSpan(0, len(text), 1, 1, text)
+        req = AtomicRequirement(
+            requirement_id="REQ-001",
+            title="Test",
+            actor=ProvenancedClaim("User", ProvenanceKind.EXPLICIT, span),
+            preconditions=(ProvenancedClaim("logged in", ProvenanceKind.EXPLICIT, span),),
+            action=ProvenancedClaim("gets 200", ProvenanceKind.EXPLICIT, span),
+            expected_outcomes=(ProvenancedClaim("200", ProvenanceKind.EXPLICIT, span),),
+            constraints=(ProvenancedClaim("rate limit", ProvenanceKind.EXPLICIT, span),),
+            invariants=(
+                Invariant("INV-1", "always 200", ProvenanceKind.EXPLICIT, EvaluabilityKind.HUMAN_READABLE_ONLY, None, span),
+            ),
+            source_span=span,
+            status=RequirementStatus.CLEAR,
+        )
+        g_inv = Invariant("INV-G1", "global rule", ProvenanceKind.EXPLICIT, EvaluabilityKind.HUMAN_READABLE_ONLY, None, span)
+        spec = ExpectedBehaviourSpec("spec-refs", digest, digest, (req,), global_invariants=(g_inv,))
+        _, user_prompt = build_enrichment_prompts(spec)
+        start_marker = "<<<UNTRUSTED_REQUIREMENT_SPEC>>>\n"
+        end_marker = "\n<<<END_UNTRUSTED_REQUIREMENT_SPEC>>>"
+        raw_json = user_prompt.split(start_marker, 1)[1].split(end_marker, 1)[0]
+        parsed = json.loads(raw_json)
+
+        r0 = parsed["requirements"][0]
+        collected: list[tuple[str, str, ProvenanceKind]] = [
+            ("REQ-001", r0["actor"]["claim_ref"], ProvenanceKind(r0["actor"]["provenance"])),
+            ("REQ-001", r0["preconditions"][0]["claim_ref"], ProvenanceKind(r0["preconditions"][0]["provenance"])),
+            ("REQ-001", r0["action"]["claim_ref"], ProvenanceKind(r0["action"]["provenance"])),
+            ("REQ-001", r0["expected_outcomes"][0]["claim_ref"], ProvenanceKind(r0["expected_outcomes"][0]["provenance"])),
+            ("REQ-001", r0["constraints"][0]["claim_ref"], ProvenanceKind(r0["constraints"][0]["provenance"])),
+            ("REQ-001", r0["invariants"][0]["claim_ref"], ProvenanceKind(r0["invariants"][0]["provenance"])),
+            ("REQ-001", parsed["global_invariants"][0]["claim_ref"], ProvenanceKind(parsed["global_invariants"][0]["provenance"])),
+        ]
+        self.assertEqual(
+            [c[1] for c in collected],
+            [
+                "actor",
+                "preconditions[0]",
+                "action",
+                "expected_outcomes[0]",
+                "constraints[0]",
+                "invariants[0]",
+                "global_invariants[0]",
+            ],
+        )
+        for req_id, claim_ref, prov in collected:
+            issues: list = []
+            _validate_claim_ref_against_spec(
+                ClaimSourceRef(req_id, claim_ref, prov),
+                "transition",
+                "T-1",
+                spec,
+                issues,
+            )
+            self.assertEqual(issues, [], f"claim_ref {claim_ref!r} failed validator: {issues}")
+
 
 if __name__ == "__main__":
     unittest.main()

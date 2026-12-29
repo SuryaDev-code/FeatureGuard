@@ -620,7 +620,18 @@ class TestOrchestrator(unittest.TestCase):
                             ],
                         }
                     ],
-                    "transitions": [],
+                    "transitions": [
+                        {
+                            "transition_id": "T-buy",
+                            "name": "Buy",
+                            "entity_name": "Order",
+                            "action_claim": {
+                                "requirement_id": "REQ-001",
+                                "claim_ref": "action",
+                                "provenance": "explicit",
+                            },
+                        }
+                    ],
                 }
             ),
         )
@@ -922,7 +933,24 @@ class TestOrchestrator(unittest.TestCase):
         # Workflow ID sensitivity to candidate_id, candidate_version, approval_fingerprint, opt-in
         enr_ok = enrich_state_model(
             spec,
-            _FakeLLMProvider({"entities": [], "variables": [], "transitions": []}),
+            _FakeLLMProvider(
+                {
+                    "entities": [],
+                    "variables": [],
+                    "transitions": [
+                        {
+                            "transition_id": "T-buy",
+                            "name": "Buy",
+                            "entity_name": None,
+                            "action_claim": {
+                                "requirement_id": "REQ-001",
+                                "claim_ref": "action",
+                                "provenance": "explicit",
+                            },
+                        }
+                    ],
+                }
+            ),
         )
         confirmed = tuple(
             dc_replace(a, semantic_support=SemanticSupportStatus.HUMAN_CONFIRMED_SUPPORTED)
