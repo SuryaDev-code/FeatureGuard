@@ -1014,6 +1014,75 @@ class TestEnrichmentProviderAndRepairSafety(unittest.TestCase):
         self.assertNotIn(secret_in_bad_json, " ".join(res_fail.diagnostics))
         self.assertNotIn(secret_in_bad_json, repr(res_fail.metadata))
 
+    def test_enrichment_sends_schema_and_think_false_on_first_and_repair_calls(self) -> None:
+        from featureguard.stateflow.enrichment_prompts import CandidateEnrichmentPayload
+
+        spec, _ = _make_sample_spec()
+        expected_schema = CandidateEnrichmentPayload.model_json_schema()
+        provider = _ScriptedFakeProvider([_resp("not-json"), _resp(_valid_candidate_json())])
+        res = enrich_state_model(spec, provider, limits=StateFlowLimits(max_enrichment_retries=1))
+        self.assertEqual(res.lifecycle_state, CandidateLifecycleState.AWAITING_REVIEW)
+        self.assertEqual(len(provider.requests), 2)
+        for req in provider.requests:
+            self.assertEqual(req.response_schema, expected_schema)
+            self.assertIs(req.think, False)
+
+    def test_schema_validation_errors_report_paths_and_never_echo_inputs(self) -> None:
+        spec, _ = _make_sample_spec()
+        secret = "SUPER-SECRET-INPUT-VALUE-12345"
+        bad_payload = json.dumps(
+            {
+                "entities": [
+                    {
+                        "entity_id": secret,
+                        "name": 12345,
+                        "source_claims": "not-a-list",
+                        "unexpected_key": secret,
+                    }
+                ],
+                "transitions": [
+                    {
+                        "transition_id": secret,
+                        "name": "Bad",
+                        "action_claim": {
+                            "requirement_id": secret,
+                            "claim_ref": "action",
+                            "provenance": secret,
+                        },
+                    }
+                ],
+            }
+        )
+        provider = _ScriptedFakeProvider([_resp(bad_payload), _resp(bad_payload)])
+        res = enrich_state_model(spec, provider, limits=StateFlowLimits(max_enrichment_retries=1))
+        self.assertEqual(res.lifecycle_state, CandidateLifecycleState.INVALIDATED)
+        diag_text = "\n".join(res.diagnostics)
+        self.assertIn("Schema validation failed", diag_text)
+        self.assertIn("entities.0.name:", diag_text)
+        self.assertIn("entities.0.source_claims:", diag_text)
+        self.assertIn("entities.0.unexpected_key:", diag_text)
+        self.assertNotIn(secret, diag_text)
+        # Repair prompt also contains paths/types and no secret input value
+        self.assertEqual(len(provider.requests), 2)
+        repair_prompt = provider.requests[1].user_prompt
+        self.assertIn("entities.0.name:", repair_prompt)
+        self.assertNotIn(secret, repair_prompt)
+        # Bound: header + at most 10 error lines
+        self.assertLessEqual(len(res.diagnostics), 11)
+
+    def test_valid_candidate_json_conforms_to_model_json_schema(self) -> None:
+        from featureguard.stateflow.enrichment_prompts import CandidateEnrichmentPayload
+
+        raw_valid = json.loads(_valid_candidate_json())
+        validated = CandidateEnrichmentPayload.model_validate(raw_valid)
+        self.assertIsNotNone(validated)
+        schema = CandidateEnrichmentPayload.model_json_schema()
+        self.assertIn("properties", schema)
+        self.assertIn("entities", schema["properties"])
+        self.assertIn("transitions", schema["properties"])
+        # Confirm serialized valid dict round-trips cleanly against schema fields
+        self.assertTrue(set(raw_valid.keys()).issubset(set(schema["properties"].keys())))
+
 
 if __name__ == "__main__":
     unittest.main()

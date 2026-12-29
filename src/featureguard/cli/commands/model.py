@@ -116,21 +116,38 @@ def handle_model_generate(
     )
     enr = cand_res.result
 
-    cand_steps = [
-        GuidanceStep(
-            priority="attention",
-            message=(
-                f"Candidate '{cand_res.candidate_name}' is unapproved "
-                f"(lifecycle={enr.lifecycle_state.value}) and cannot be verified yet."
+    if enr.lifecycle_state.value == "invalidated":
+        cand_steps = [
+            GuidanceStep(
+                priority="attention",
+                message=(
+                    f"Candidate '{cand_res.candidate_name}' is invalidated "
+                    "and cannot be approved or verified."
+                ),
+                command=f"featureguard model inspect {cand_res.candidate_name}",
             ),
-            command=f"featureguard model inspect {cand_res.candidate_name}",
-        ),
-        GuidanceStep(
-            priority="info",
-            message="Export an assessment template for explicit human review.",
-            command=f"featureguard model approve {cand_res.candidate_name} --export-template assessments.json",
-        ),
-    ]
+            GuidanceStep(
+                priority="info",
+                message="Review the diagnostics and generate a new candidate model.",
+                command=f"featureguard model generate {spec_name} --ai --overwrite",
+            ),
+        ]
+    else:
+        cand_steps = [
+            GuidanceStep(
+                priority="attention",
+                message=(
+                    f"Candidate '{cand_res.candidate_name}' is unapproved "
+                    f"(lifecycle={enr.lifecycle_state.value}) and cannot be verified yet."
+                ),
+                command=f"featureguard model inspect {cand_res.candidate_name}",
+            ),
+            GuidanceStep(
+                priority="info",
+                message="Export an assessment template for explicit human review.",
+                command=f"featureguard model approve {cand_res.candidate_name} --export-template assessments.json",
+            ),
+        ]
 
     if output.json_mode:
         output.emit_json(

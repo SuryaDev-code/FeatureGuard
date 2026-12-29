@@ -343,6 +343,77 @@ class TestCLIModels(unittest.TestCase):
             stale_data = json.loads(out_stale.getvalue())
             self.assertFalse(stale_data["approval"]["is_valid"])
 
+    def test_model_generate_invalidated_does_not_suggest_approve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj = Path(tmpdir) / "proj"
+            self.assertEqual(
+                main(
+                    ["init", "InvalidCandProj", "--path", str(proj)],
+                    stdout=io.StringIO(),
+                    stderr=io.StringIO(),
+                ),
+                int(ExitCode.OK),
+            )
+            req_file = Path(tmpdir) / "reqs.txt"
+            req_file.write_text("A customer can create an order in draft status.", encoding="utf-8")
+
+            class _ExtractProvider:
+                def generate(self, request: LLMRequest) -> LLMResponse:
+                    return LLMResponse(_extraction_json(), "fake", "fake-model", 1.0)
+
+            self.assertEqual(
+                main(
+                    [
+                        "--project-path",
+                        str(proj),
+                        "requirements",
+                        "analyze",
+                        "--file",
+                        str(req_file),
+                        "--spec-name",
+                        "spec",
+                    ],
+                    stdout=io.StringIO(),
+                    stderr=io.StringIO(),
+                    provider_factory=_ExtractProvider,
+                ),
+                int(ExitCode.OK),
+            )
+
+            class _InvalidatingProvider:
+                def generate(self, request: LLMRequest) -> LLMResponse:
+                    return LLMResponse(
+                        raw_text='{"entities": "not-a-list"}',
+                        provider="fake",
+                        model="fake-model",
+                        latency_ms=1.0,
+                    )
+
+            out_json = io.StringIO()
+            code = main(
+                [
+                    "--json",
+                    "--project-path",
+                    str(proj),
+                    "model",
+                    "generate",
+                    "spec",
+                    "--ai",
+                    "--candidate-name",
+                    "bad_cand",
+                ],
+                stdout=out_json,
+                stderr=io.StringIO(),
+                provider_factory=_InvalidatingProvider,
+            )
+            self.assertEqual(code, int(ExitCode.OK))
+            data = json.loads(out_json.getvalue())
+            self.assertEqual(data["lifecycle_state"], "invalidated")
+            next_cmds = [step["command"] for step in data["next_steps"]]
+            self.assertTrue(any("model inspect bad_cand" in c for c in next_cmds))
+            self.assertTrue(any("model generate spec --ai" in c for c in next_cmds))
+            self.assertFalse(any("model approve" in c for c in next_cmds))
+
 
 if __name__ == "__main__":
     unittest.main()

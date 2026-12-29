@@ -834,6 +834,27 @@ def _build_invalidated_result(
     )
 
 
+_MAX_SCHEMA_ERRORS = 10
+_MAX_SCHEMA_ERROR_FIELD_CHARS = 120
+_MAX_SCHEMA_ERROR_LINE_CHARS = 160
+
+
+def _format_schema_errors(exc: ValidationError) -> tuple[str, ...]:
+    """Return bounded field-path and error-type diagnostics without input values."""
+    items: list[str] = []
+    for err in exc.errors()[:_MAX_SCHEMA_ERRORS]:
+        loc_parts = [str(part) for part in err.get("loc", ())]
+        field_path = ".".join(loc_parts) if loc_parts else "<root>"
+        if len(field_path) > _MAX_SCHEMA_ERROR_FIELD_CHARS:
+            field_path = field_path[: _MAX_SCHEMA_ERROR_FIELD_CHARS - 3] + "..."
+        err_type = str(err.get("type", "validation_error"))
+        line = f"{field_path}: {err_type}"
+        if len(line) > _MAX_SCHEMA_ERROR_LINE_CHARS:
+            line = line[: _MAX_SCHEMA_ERROR_LINE_CHARS - 3] + "..."
+        items.append(line)
+    return tuple(items)
+
+
 def enrich_state_model(
     spec: ExpectedBehaviourSpec,
     provider: LLMProvider,
@@ -869,6 +890,7 @@ def enrich_state_model(
 
     limits_fp = compute_limits_fingerprint(active_limits)
     max_repairs = active_limits.max_enrichment_retries
+    enrichment_schema = CandidateEnrichmentPayload.model_json_schema()
     current_user_prompt = user_prompt
     repair_attempts_used = 0
     last_provider_name = "unknown"
@@ -883,6 +905,8 @@ def enrich_state_model(
                 user_prompt=current_user_prompt,
                 system_prompt=system_prompt,
                 response_format="json",
+                response_schema=enrichment_schema,
+                think=False,
                 temperature=temperature,
                 timeout_s=timeout_s,
             )
@@ -993,8 +1017,12 @@ def enrich_state_model(
             try:
                 candidate_payload = CandidateEnrichmentPayload.model_validate(raw_obj)
             except ValidationError as exc:
-                repair_error_msg = f"Schema validation failed ({exc.error_count()} errors)."
-                last_diagnostics = (repair_error_msg,)
+                header = f"Schema validation failed ({exc.error_count()} errors)."
+                error_lines = _format_schema_errors(exc)
+                repair_error_msg = (
+                    f"{header} {'; '.join(error_lines)}" if error_lines else header
+                )
+                last_diagnostics = (header, *error_lines)
             else:
                 provisional_cid = _deterministic_candidate_id(
                     spec.spec_id, 1, spec.normalized_text_sha256
