@@ -57,6 +57,7 @@ class CLIHelpTests(unittest.TestCase):
                 "dashboard",
                 "contract",
                 "mapping",
+                "checks",
             },
         )
 

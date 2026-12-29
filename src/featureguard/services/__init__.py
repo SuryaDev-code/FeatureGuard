@@ -90,6 +90,7 @@ __all__ = [
     "ServiceNotFoundError",
     "ServiceSerializationError",
     "ServiceValidationError",
+    "StatelessChecksService",
     "VERDICT_DEFINITIONS",
     "VerificationService",
     "VerificationDiffService",
@@ -119,6 +120,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "StatelessChecksService":
+        from featureguard.services.checks_service import StatelessChecksService
+
+        return StatelessChecksService
     if name == "BindingBridgeService":
         from featureguard.services.binding_bridge_service import BindingBridgeService
 

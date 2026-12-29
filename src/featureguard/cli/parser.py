@@ -1306,4 +1306,51 @@ def build_parser() -> argparse.ArgumentParser:
     mp_exp.add_argument("--out", dest="out_path", required=True, help="Output JSON file path (must not exist).")
     mp_exp.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
 
+    # featureguard checks {template,build}
+    ck_parser = subparsers.add_parser(
+        "checks",
+        formatter_class=_RAW_HELP,
+        help="Human-filled form for stateless HTTP request checks (no LLM calls).",
+        description=(
+            "Export and build stateless HTTP checks from an existing specification.\n"
+            "Never calls an LLM, never approves candidates or bindings, and never overwrites files."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  featureguard checks template spec --out checks.json\n"
+            "  featureguard checks build --spec spec --file checks.json --reviewer alice --confirm "
+            "--candidate-name checks_cand --bindings-name checks_bind --bindings-out bindings.json"
+        ),
+    )
+    ck_sub = ck_parser.add_subparsers(dest="checks_command", metavar="SUBCOMMAND")
+
+    ck_tpl = ck_sub.add_parser(
+        "template",
+        formatter_class=_RAW_HELP,
+        help="Export a deterministic, human-fillable stateless checks template JSON.",
+        epilog="Example:\n  featureguard checks template spec --out checks.json",
+    )
+    ck_tpl.add_argument("spec_name", help="Saved specification artifact name.")
+    ck_tpl.add_argument("--out", dest="out_path", required=True, help="Output JSON file path (must not exist).")
+    ck_tpl.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
+    ck_bld = ck_sub.add_parser(
+        "build",
+        formatter_class=_RAW_HELP,
+        help="Validate a filled checks form and save an unapproved candidate model and pending bindings.",
+        epilog=(
+            "Example:\n"
+            "  featureguard checks build --spec spec --file checks.json --reviewer alice --confirm "
+            "--candidate-name checks_cand --bindings-name checks_bind --bindings-out bindings.json"
+        ),
+    )
+    ck_bld.add_argument("--spec", dest="spec_name", required=True, help="Saved specification artifact name.")
+    ck_bld.add_argument("--file", dest="file_path", required=True, help="Filled checks form JSON file path.")
+    ck_bld.add_argument("--reviewer", dest="reviewer", required=True, help="Reviewer ID attribution string.")
+    ck_bld.add_argument("--confirm", action="store_true", help="Explicit confirmation required to build checks.")
+    ck_bld.add_argument("--candidate-name", dest="candidate_name", required=True, help="New candidate model artifact name.")
+    ck_bld.add_argument("--bindings-name", dest="bindings_name", required=True, help="New pending bindings artifact name.")
+    ck_bld.add_argument("--bindings-out", dest="bindings_out", required=True, help="Output JSON path for reviewable pending bindings (must not exist).")
+    ck_bld.add_argument("--project-path", dest="sub_project_path", default=None, help=_PROJECT_PATH_HELP)
+
     return parser

@@ -27,6 +27,7 @@ from featureguard.cli.commands import (
     handle_contract,
     handle_coverage_analyze,
     handle_dashboard,
+    handle_checks,
     handle_mapping,
     handle_config_init,
     handle_config_show,
@@ -88,6 +89,7 @@ from featureguard.services import (
     ServiceNotFoundError,
     ServiceSerializationError,
     ServiceValidationError,
+    StatelessChecksService,
     VerificationDiffService,
     VerificationService,
 )
@@ -259,6 +261,7 @@ def main(
     diff_svc = VerificationDiffService(verification_service=ver_svc, coverage_service=cov_svc)
     ct_svc = ContractService()
     bridge_svc = BindingBridgeService(contract_service=ct_svc, model_service=mod_svc)
+    checks_svc = StatelessChecksService(req_service=req_svc, model_service=mod_svc)
 
     try:
         if args.command == "init":
@@ -528,6 +531,13 @@ def main(
             return handle_mapping(
                 args,
                 bridge_service=bridge_svc,
+                output=output,
+                cwd=cwd,
+            )
+        if args.command == "checks":
+            return handle_checks(
+                args,
+                checks_service=checks_svc,
                 output=output,
                 cwd=cwd,
             )
