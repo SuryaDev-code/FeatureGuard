@@ -27,6 +27,7 @@ from featureguard.cli.commands import (
     handle_contract,
     handle_coverage_analyze,
     handle_dashboard,
+    handle_desktop,
     handle_checks,
     handle_mapping,
     handle_config_init,
@@ -512,6 +513,19 @@ def main(
             return int(ExitCode.INVALID_USAGE)
         if args.command == "dashboard":
             return handle_dashboard(
+                args,
+                project_service=proj_svc,
+                requirement_service=req_svc,
+                verification_service=ver_svc,
+                code_intel_service=code_svc,
+                candidate_service=cand_svc,
+                coverage_service=cov_svc,
+                report_service=rep_svc,
+                output=output,
+                cwd=cwd,
+            )
+        if args.command == "desktop":
+            return handle_desktop(
                 args,
                 project_service=proj_svc,
                 requirement_service=req_svc,

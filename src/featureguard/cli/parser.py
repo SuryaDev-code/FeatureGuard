@@ -1152,6 +1152,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=_PROJECT_PATH_HELP,
     )
 
+    # featureguard desktop
+    desk_parser = subparsers.add_parser(
+        "desktop",
+        formatter_class=_RAW_HELP,
+        help="Open the local loopback-only SpecTrace dashboard in a desktop window.",
+        epilog=(
+            "Requires the optional 'desktop' dependency (pywebview).\n"
+            "Install with: pip install \".[desktop]\"\n\n"
+            "Examples:\n"
+            "  featureguard desktop\n"
+            "  featureguard desktop --project-path .\\MyProject"
+        ),
+    )
+    desk_parser.add_argument(
+        "--project-path",
+        dest="sub_project_path",
+        default=None,
+        help=_PROJECT_PATH_HELP,
+    )
+
     # featureguard contract {inspect,list,show,drafts,export-bindings}
     ct_parser = subparsers.add_parser(
         "contract",

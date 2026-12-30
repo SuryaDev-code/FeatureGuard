@@ -27,6 +27,7 @@ from featureguard.cli.commands.code import (
 from featureguard.cli.commands.contract import handle_contract
 from featureguard.cli.commands.coverage import handle_coverage_analyze
 from featureguard.cli.commands.dashboard import handle_dashboard
+from featureguard.cli.commands.desktop import handle_desktop
 from featureguard.cli.commands.mapping import handle_mapping
 from featureguard.cli.commands.config import (
     handle_config_init,
@@ -101,6 +102,7 @@ __all__ = [
     "handle_contract",
     "handle_coverage_analyze",
     "handle_dashboard",
+    "handle_desktop",
     "handle_mapping",
     "handle_config_init",
     "handle_config_show",

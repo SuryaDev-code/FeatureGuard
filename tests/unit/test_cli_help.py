@@ -55,6 +55,7 @@ class CLIHelpTests(unittest.TestCase):
                 "knowledge",
                 "coverage",
                 "dashboard",
+                "desktop",
                 "contract",
                 "mapping",
                 "checks",

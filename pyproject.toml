@@ -37,6 +37,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+desktop = [
+    "pywebview>=6.2",
+]
 test = [
     "httpx2>=2.18.1",
     "pytest>=8.0",
