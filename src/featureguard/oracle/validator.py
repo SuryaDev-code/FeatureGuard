@@ -268,10 +268,13 @@ def _validate_requirement_binding(
                 )
 
     covered_setup_pairs: set[tuple[str, str]] = set()
+    setup_asserted_refs: set[str] = set()
     for assertion in binding.setup_assertions:
         _register_assertion_id(assertion, seen_assertion_ids)
         _validate_setup_assertion(assertion, req, setup_pairs)
         covered_setup_pairs.add((assertion.sequence_id, assertion.step_id))
+        if assertion.claim_ref != "setup":
+            setup_asserted_refs.add(assertion.claim_ref)
 
     missing_setup_assertions = setup_pairs - covered_setup_pairs
     if missing_setup_assertions:
@@ -293,14 +296,23 @@ def _validate_requirement_binding(
         binding.target_assertions, f"RequirementBinding {binding.requirement_id} target"
     )
 
+    allowed_non_eval_fields = {"expected_outcomes", "constraints"}
+    if binding.require_precondition_coverage:
+        allowed_non_eval_fields.add("preconditions")
+
     non_eval_refs: set[str] = set()
     for ref in binding.non_evaluable_claim_refs:
         if ref in non_eval_refs:
             raise OracleMappingValidationError(
                 f"RequirementBinding {binding.requirement_id} has duplicate non_evaluable_claim_ref {ref!r}."
             )
-        field_name, index = _parse_indexed_ref(ref, {"expected_outcomes", "constraints"})
-        collection = req.expected_outcomes if field_name == "expected_outcomes" else req.constraints
+        field_name, index = _parse_indexed_ref(ref, allowed_non_eval_fields)
+        if field_name == "expected_outcomes":
+            collection = req.expected_outcomes
+        elif field_name == "preconditions":
+            collection = req.preconditions
+        else:
+            collection = req.constraints
         if index >= len(collection):
             raise OracleMappingValidationError(
                 f"RequirementBinding {binding.requirement_id} non_evaluable_claim_ref {ref!r} "
@@ -312,12 +324,48 @@ def _validate_requirement_binding(
                 f"RequirementBinding {binding.requirement_id} non_evaluable_claim_ref {ref!r} "
                 f"is non-authoritative ({claim.provenance.value})."
             )
-        if ref in asserted_claim_refs:
+        if ref in asserted_claim_refs or (
+            binding.require_precondition_coverage and ref in setup_asserted_refs
+        ):
             raise OracleMappingValidationError(
                 f"RequirementBinding {binding.requirement_id} claim {ref!r} cannot appear in both "
-                "target_assertions and non_evaluable_claim_refs."
+                "assertions and non_evaluable_claim_refs."
             )
         non_eval_refs.add(ref)
+
+    attested_claim_refs: set[str] = set()
+    for att in binding.attested_conditions:
+        if att.requirement_id != req.requirement_id:
+            raise OracleMappingValidationError(
+                f"RequirementBinding {binding.requirement_id} attested condition requirement_id "
+                f"{att.requirement_id!r} does not match {req.requirement_id!r}."
+            )
+        field_name, index = _parse_indexed_ref(att.claim_ref, {"preconditions", "constraints"})
+        collection = req.preconditions if field_name == "preconditions" else req.constraints
+        if index >= len(collection):
+            raise OracleMappingValidationError(
+                f"RequirementBinding {binding.requirement_id} attested condition {att.claim_ref!r} "
+                "does not exist."
+            )
+        claim = collection[index]
+        if not is_authoritative_claim(claim):
+            raise OracleMappingValidationError(
+                f"RequirementBinding {binding.requirement_id} attested condition {att.claim_ref!r} "
+                f"is non-authoritative ({claim.provenance.value})."
+            )
+        if att.claim_ref in attested_claim_refs:
+            raise OracleMappingValidationError(
+                f"RequirementBinding {binding.requirement_id} has duplicate attested condition "
+                f"{att.claim_ref!r}."
+            )
+        if att.claim_ref in asserted_claim_refs or att.claim_ref in non_eval_refs or (
+            binding.require_precondition_coverage and att.claim_ref in setup_asserted_refs
+        ):
+            raise OracleMappingValidationError(
+                f"RequirementBinding {binding.requirement_id} claim {att.claim_ref!r} cannot be "
+                "attested while also asserted or marked non-evaluable."
+            )
+        attested_claim_refs.add(att.claim_ref)
 
     required_claim_refs = {
         f"expected_outcomes[{idx}]"
@@ -328,7 +376,15 @@ def _validate_requirement_binding(
         for idx, claim in enumerate(req.constraints)
         if is_authoritative_claim(claim)
     }
-    uncovered = sorted(required_claim_refs - (asserted_claim_refs | non_eval_refs))
+    covered_refs = asserted_claim_refs | non_eval_refs | attested_claim_refs
+    if binding.require_precondition_coverage:
+        required_claim_refs |= {
+            f"preconditions[{idx}]"
+            for idx, claim in enumerate(req.preconditions)
+            if is_authoritative_claim(claim)
+        }
+        covered_refs |= setup_asserted_refs
+    uncovered = sorted(required_claim_refs - covered_refs)
     if uncovered:
         raise OracleMappingValidationError(
             f"RequirementBinding {binding.requirement_id} leaves authoritative claims unmapped: "

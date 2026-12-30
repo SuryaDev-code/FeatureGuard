@@ -992,7 +992,20 @@ def _evaluate_requirement(
                 _evaluate_invariant(inv, req.requirement_id, mapped, (), seq_states)
             )
 
-    covered_refs = {a.claim_ref for a in binding.target_assertions} | set(binding.non_evaluable_claim_refs)
+    if binding.require_precondition_coverage:
+        required_refs = required_refs | {
+            f"preconditions[{idx}]"
+            for idx, c in enumerate(req.preconditions)
+            if is_authoritative_claim(c)
+        }
+    attested_refs = {a.claim_ref for a in binding.attested_conditions}
+    setup_refs = {a.claim_ref for a in binding.setup_assertions}
+    covered_refs = (
+        {a.claim_ref for a in binding.target_assertions}
+        | set(binding.non_evaluable_claim_refs)
+        | attested_refs
+        | (setup_refs if binding.require_precondition_coverage else set())
+    )
     unmapped = tuple(sorted(required_refs - covered_refs))
 
     if any(r.verdict is OracleVerdictKind.FAIL for r in target_results) or any(
@@ -1042,6 +1055,7 @@ def _evaluate_requirement(
         invariant_results=tuple(inv_results),
         unmapped_authoritative_claims=unmapped,
         summary=summary,
+        attested_conditions=binding.attested_conditions,
     )
 
 

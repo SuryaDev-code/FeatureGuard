@@ -23,6 +23,9 @@ JsonScalar = str | int | float | bool | None
 JsonValue = JsonScalar | tuple["JsonValue", ...] | Mapping[str, "JsonValue"]
 
 _ALLOWED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_ATTESTABLE_CLAIM_REF_RE = re.compile(r"^(preconditions|constraints)\[(0|[1-9][0-9]*)\]$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_AUTHORITATIVE_PROVENANCES = frozenset({ProvenanceKind.EXPLICIT, ProvenanceKind.CLARIFIED})
 
 
 def _require_non_empty_str(name: str, value: object) -> str:
@@ -378,6 +381,47 @@ class StateVariable:
 
 
 @dataclass(frozen=True)
+class ConstraintAttestation:
+    """Reviewer-attested precondition or constraint bound to an exact HTTP request hash (M27)."""
+
+    claim_ref: str
+    source_claim: ClaimSourceRef
+    request_sha256: str
+    rationale: str = ""
+    claim_text: str = ""
+    request_summary: Mapping[str, JsonValue] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        _require_non_empty_str("claim_ref", self.claim_ref)
+        if _ATTESTABLE_CLAIM_REF_RE.fullmatch(self.claim_ref) is None:
+            raise ValueError(
+                f"Invalid attestation claim_ref {self.claim_ref!r}: "
+                "only 'preconditions[i]' and 'constraints[i]' may be attested."
+            )
+        if not isinstance(self.source_claim, ClaimSourceRef):
+            raise ValueError("source_claim must be a ClaimSourceRef.")
+        if self.source_claim.claim_ref != self.claim_ref:
+            raise ValueError(
+                f"source_claim.claim_ref {self.source_claim.claim_ref!r} "
+                f"does not match claim_ref {self.claim_ref!r}."
+            )
+        if self.source_claim.provenance not in _AUTHORITATIVE_PROVENANCES:
+            raise ValueError(
+                "Only authoritative (explicit or clarified) claims may be attested."
+            )
+        if not isinstance(self.request_sha256, str) or _SHA256_HEX_RE.fullmatch(self.request_sha256) is None:
+            raise ValueError("request_sha256 must be a 64-character lowercase hex SHA-256.")
+        if not isinstance(self.rationale, str):
+            raise ValueError("rationale must be a string.")
+        if not isinstance(self.claim_text, str):
+            raise ValueError("claim_text must be a string.")
+        if not isinstance(self.request_summary, Mapping):
+            raise ValueError("request_summary must be a Mapping.")
+        frozen_summary = {str(k): freeze_json_value(v) for k, v in self.request_summary.items()}
+        object.__setattr__(self, "request_summary", MappingProxyType(frozen_summary))
+
+
+@dataclass(frozen=True)
 class StateTransition:
     """Requirement-backed state transition with per-element provenance."""
 
@@ -394,6 +438,7 @@ class StateTransition:
     expected_statuses: tuple[ExpectedStatusSpec, ...] = ()
     expected_observations: tuple[ObservationExpectation, ...] = ()
     unspecified_details: tuple[str, ...] = ()
+    constraint_attestations: tuple[ConstraintAttestation, ...] = ()
 
     def __post_init__(self) -> None:
         _require_non_empty_str("transition_id", self.transition_id)
@@ -416,6 +461,14 @@ class StateTransition:
         _require_tuple("expected_statuses", self.expected_statuses)
         _require_tuple("expected_observations", self.expected_observations)
         _require_tuple("unspecified_details", self.unspecified_details)
+        _require_tuple("constraint_attestations", self.constraint_attestations)
+        seen_att: set[str] = set()
+        for att in self.constraint_attestations:
+            if not isinstance(att, ConstraintAttestation):
+                raise ValueError("constraint_attestations entries must be ConstraintAttestation.")
+            if att.claim_ref in seen_att:
+                raise ValueError(f"Duplicate constraint_attestation for {att.claim_ref!r}.")
+            seen_att.add(att.claim_ref)
 
 
 @dataclass(frozen=True)

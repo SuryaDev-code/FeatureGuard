@@ -263,6 +263,22 @@ class ReportService:
                         f"(`{_safe_text(str(ev['claim_ref']), 64)}`): "
                         f"{_safe_text(str(ev['reason']), 240)}{cit}"
                     )
+                for att in exp_item.get("attested_conditions") or []:
+                    lbl = _safe_text(
+                        str(
+                            att.get("status_label")
+                            or f"confirmed by reviewer {att.get('reviewer_id', '')}, not verified by SpecTrace"
+                        ),
+                        160,
+                    )
+                    ctext = (
+                        f" — {_safe_text(str(att['claim_text']), 200)}"
+                        if att.get("claim_text")
+                        else ""
+                    )
+                    lines.append(
+                        f"  - **Attested Condition**: `{_safe_text(str(att['claim_ref']), 64)}`: {lbl}{ctext}"
+                    )
                 for lim in exp_item.get("limitations") or []:
                     lines.append(f"  - **Limitation**: {_safe_text(str(lim), 240)}")
                 if exp_item.get("investigation_next"):

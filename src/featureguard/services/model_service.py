@@ -720,29 +720,48 @@ class ModelReviewService:
                 "Candidate has no element support assessments to export."
             )
 
+        att_details: dict[str, dict[str, Any]] = {}
+        if candidate.model is not None:
+            for tr in candidate.model.transitions:
+                for att in tr.constraint_attestations:
+                    key = f"{tr.transition_id}:{att.claim_ref}"
+                    att_details[key] = {
+                        "claim_text": att.claim_text,
+                        "rationale": att.rationale,
+                        "request_sha256": att.request_sha256,
+                        "request": {
+                            k: (dict(v) if hasattr(v, "items") else list(v) if isinstance(v, tuple) else v)
+                            for k, v in att.request_summary.items()
+                        },
+                    }
+
+        assessments_out: list[dict[str, Any]] = []
+        for assessment in candidate.element_assessments:
+            item: dict[str, Any] = {
+                "element_kind": assessment.element_kind,
+                "element_id": assessment.element_id,
+                "decision": SemanticSupportStatus.UNRESOLVED.value,
+                "proposal_origin": assessment.proposal_origin.value,
+                "source_claims": [
+                    {
+                        "requirement_id": claim.requirement_id,
+                        "claim_ref": claim.claim_ref,
+                        "provenance": claim.provenance.value,
+                        "clarification_id": claim.clarification_id,
+                    }
+                    for claim in assessment.source_claims
+                ],
+                "support_explanation": assessment.support_explanation,
+            }
+            if assessment.element_kind == "constraint_attestation" and assessment.element_id in att_details:
+                item["attestation"] = att_details[assessment.element_id]
+            assessments_out.append(item)
+
         payload = {
             "schema_version": DOMAIN_SERIALIZATION_VERSION,
             "candidate_id": candidate.candidate_id,
             "candidate_version": candidate.candidate_version,
-            "assessments": [
-                {
-                    "element_kind": assessment.element_kind,
-                    "element_id": assessment.element_id,
-                    "decision": SemanticSupportStatus.UNRESOLVED.value,
-                    "proposal_origin": assessment.proposal_origin.value,
-                    "source_claims": [
-                        {
-                            "requirement_id": claim.requirement_id,
-                            "claim_ref": claim.claim_ref,
-                            "provenance": claim.provenance.value,
-                            "clarification_id": claim.clarification_id,
-                        }
-                        for claim in assessment.source_claims
-                    ],
-                    "support_explanation": assessment.support_explanation,
-                }
-                for assessment in candidate.element_assessments
-            ],
+            "assessments": assessments_out,
         }
         try:
             write_atomic_json_value(target, payload, overwrite=overwrite)

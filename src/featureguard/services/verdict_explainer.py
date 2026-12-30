@@ -175,6 +175,19 @@ def explain_requirement_result(
         "passed_assertions": [_format_assertion_evidence(a) for a in passed],
         "unmet_assertions": [_format_assertion_evidence(a) for a in failed],
         "unverified_assertions": [_format_assertion_evidence(a) for a in unverified],
+        "attested_conditions": [
+            {
+                "claim_ref": att.claim_ref,
+                "reviewer_id": att.reviewer_id,
+                "request_sha256": att.request_sha256,
+                "claim_text": att.claim_text,
+                "rationale": att.rationale,
+                "status_label": (
+                    f"confirmed by reviewer {att.reviewer_id}, not verified by SpecTrace"
+                ),
+            }
+            for att in req.attested_conditions
+        ],
         "limitations": limitations,
         "investigation_next": investigation_next,
     }

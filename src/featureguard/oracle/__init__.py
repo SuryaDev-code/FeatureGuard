@@ -4,6 +4,7 @@ from featureguard.oracle.evaluator import evaluate_spec
 from featureguard.oracle.models import (
     AssertionKind,
     AssertionResult,
+    AttestedCondition,
     EvaluationContext,
     EvidenceCitation,
     GlobalInvariantBinding,
@@ -25,6 +26,7 @@ from featureguard.oracle.validator import (
 __all__ = [
     "AssertionKind",
     "AssertionResult",
+    "AttestedCondition",
     "EvaluationContext",
     "EvidenceCitation",
     "GlobalInvariantBinding",

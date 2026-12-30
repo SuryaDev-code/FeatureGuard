@@ -53,7 +53,10 @@ from featureguard.services.serialization import (
     serialize_action_bindings,
     serialize_enrichment_result,
 )
-from featureguard.stateflow.canonical import canonical_state_model_sha256
+from featureguard.stateflow.canonical import (
+    canonical_state_model_sha256,
+    compute_bound_request_sha256,
+)
 from featureguard.stateflow.enrichment import (
     CandidateLifecycleState,
     ElementSupportAssessment,
@@ -70,6 +73,7 @@ from featureguard.stateflow.models import (
     BindingApprovalStatus,
     BindingOrigin,
     ClaimSourceRef,
+    ConstraintAttestation,
     ExpectedStatusSpec,
     StateModel,
     StateTransition,
@@ -112,6 +116,9 @@ _CHECK_ENTRY_KEYS = frozenset(
         "expected_status",
     }
 )
+_OPTIONAL_CHECK_ENTRY_KEYS = frozenset({"conditions"})
+_CONDITION_ENTRY_KEYS = frozenset({"claim_ref", "text", "provenance", "clarification_id", "attested", "rationale"})
+_ATTESTABLE_REF_RE = re.compile(r"^(preconditions|constraints)\[(0|[1-9][0-9]*)\]$")
 
 
 def _suggest_status(texts: list[str]) -> int | None:
@@ -263,6 +270,29 @@ class StatelessChecksService:
             suggested_status = (
                 _suggest_status([o["text"] for o in auth_outcomes]) if checkable else None
             )
+            conditions = [
+                {
+                    "claim_ref": f"preconditions[{i}]",
+                    "text": c.text,
+                    "provenance": c.provenance.value,
+                    "clarification_id": c.clarification_id,
+                    "attested": False,
+                    "rationale": "",
+                }
+                for i, c in enumerate(req.preconditions)
+                if c.provenance in _AUTHORITATIVE_PROVENANCES
+            ] + [
+                {
+                    "claim_ref": f"constraints[{i}]",
+                    "text": c.text,
+                    "provenance": c.provenance.value,
+                    "clarification_id": c.clarification_id,
+                    "attested": False,
+                    "rationale": "",
+                }
+                for i, c in enumerate(req.constraints)
+                if c.provenance in _AUTHORITATIVE_PROVENANCES
+            ]
             entries.append(
                 {
                     "requirement_id": req.requirement_id,
@@ -270,6 +300,7 @@ class StatelessChecksService:
                     "checkable": checkable,
                     "not_checkable_reason": reason,
                     "authoritative_outcome_claims": auth_outcomes,
+                    "conditions": conditions,
                     "suggested_status": suggested_status,
                     "decision": None,
                     "outcome_claim_ref": None,
@@ -384,7 +415,7 @@ class StatelessChecksService:
         for idx, entry in enumerate(raw_checks):
             if not isinstance(entry, dict):
                 raise ServiceValidationError(f"checks[{idx}] must be a JSON object.")
-            extra_keys = sorted(set(entry.keys()) - _CHECK_ENTRY_KEYS)
+            extra_keys = sorted(set(entry.keys()) - _CHECK_ENTRY_KEYS - _OPTIONAL_CHECK_ENTRY_KEYS)
             missing_keys = sorted(_CHECK_ENTRY_KEYS - set(entry.keys()))
             if extra_keys or missing_keys:
                 raise ServiceValidationError(
@@ -487,6 +518,97 @@ class StatelessChecksService:
                     headers_out[hk] = hv
 
             tid = f"T-{req_id}"
+            binding_obj = ActionBinding(
+                transition_id=tid,
+                method=method,
+                path_template=path,
+                query_params=query,
+                headers=headers_out,
+                body_template=body,
+                origin=BindingOrigin.USER_EXPLICIT,
+                approval_status=BindingApprovalStatus.PENDING_APPROVAL,
+                env_refs=env_refs,
+            )
+
+            # M27: optional reviewer-attested preconditions / constraints (default False)
+            raw_conditions = entry.get("conditions", [])
+            if not isinstance(raw_conditions, list):
+                raise ServiceValidationError(f"{req_id}: 'conditions' must be a JSON array.")
+            attestable_claims = {
+                f"preconditions[{i}]": c
+                for i, c in enumerate(req.preconditions)
+                if c.provenance in _AUTHORITATIVE_PROVENANCES
+            }
+            attestable_claims.update(
+                {
+                    f"constraints[{i}]": c
+                    for i, c in enumerate(req.constraints)
+                    if c.provenance in _AUTHORITATIVE_PROVENANCES
+                }
+            )
+            attestations: list[ConstraintAttestation] = []
+            seen_cond_refs: set[str] = set()
+            req_sha: str | None = None
+            req_summary = {
+                "method": method,
+                "path": path,
+                "query": query,
+                "headers": headers_out,
+                "body": body,
+            }
+            for c_idx, c_item in enumerate(raw_conditions):
+                if not isinstance(c_item, dict):
+                    raise ServiceValidationError(f"{req_id}.conditions[{c_idx}] must be a JSON object.")
+                c_extra = sorted(set(c_item.keys()) - _CONDITION_ENTRY_KEYS)
+                c_missing = sorted(_CONDITION_ENTRY_KEYS - set(c_item.keys()))
+                if c_extra or c_missing:
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions[{c_idx}] keys mismatch (missing={c_missing}, unknown={c_extra})."
+                    )
+                cref = c_item.get("claim_ref")
+                if not isinstance(cref, str) or _ATTESTABLE_REF_RE.fullmatch(cref) is None:
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions[{c_idx}]: invalid claim_ref {cref!r}; only 'preconditions[i]' and 'constraints[i]' may be attested."
+                    )
+                if cref not in attestable_claims:
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions[{c_idx}]: claim_ref {cref!r} is not an authoritative precondition or constraint."
+                    )
+                if cref in seen_cond_refs:
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions: duplicate claim_ref {cref!r}."
+                    )
+                seen_cond_refs.add(cref)
+                attested_flag = c_item.get("attested")
+                if not isinstance(attested_flag, bool):
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions[{c_idx}]: 'attested' must be a boolean."
+                    )
+                rationale = c_item.get("rationale", "")
+                if not isinstance(rationale, str):
+                    raise ServiceValidationError(
+                        f"{req_id}.conditions[{c_idx}]: 'rationale' must be a string."
+                    )
+                if attested_flag:
+                    if req_sha is None:
+                        req_sha = compute_bound_request_sha256(binding_obj, None)
+                    src = attestable_claims[cref]
+                    attestations.append(
+                        ConstraintAttestation(
+                            claim_ref=cref,
+                            source_claim=ClaimSourceRef(
+                                req_id,
+                                cref,
+                                src.provenance,
+                                src.clarification_id,
+                            ),
+                            request_sha256=req_sha,
+                            rationale=rationale.strip(),
+                            claim_text=src.text,
+                            request_summary=req_summary,
+                        )
+                    )
+
             transitions.append(
                 StateTransition(
                     transition_id=tid,
@@ -509,19 +631,10 @@ class StatelessChecksService:
                             ),
                         ),
                     ),
+                    constraint_attestations=tuple(attestations),
                 )
             )
-            bindings_map[tid] = ActionBinding(
-                transition_id=tid,
-                method=method,
-                path_template=path,
-                query_params=query,
-                headers=headers_out,
-                body_template=body,
-                origin=BindingOrigin.USER_EXPLICIT,
-                approval_status=BindingApprovalStatus.PENDING_APPROVAL,
-                env_refs=env_refs,
-            )
+            bindings_map[tid] = binding_obj
             checked_ids.append(req_id)
 
         missing_reqs = sorted(set(req_by_id.keys()) - seen_req_ids)

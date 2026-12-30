@@ -19,6 +19,7 @@ from featureguard.stateflow.canonical import (
     canonical_state_model_payload,
     canonical_state_model_sha256,
     canonicalize_value,
+    compute_bound_request_sha256,
 )
 from featureguard.stateflow.config import StateFlowLimits
 from featureguard.stateflow.enrichment import (
@@ -92,6 +93,7 @@ from featureguard.stateflow.models import (
     CandidateScenario,
     ClaimSourceRef,
     ComparisonOp,
+    ConstraintAttestation,
     DependencyKind,
     DependencyStrength,
     DiagnosticScenarioTrace,
@@ -138,6 +140,8 @@ __all__ = [
     "CandidateScenario",
     "ClaimSourceRef",
     "ComparisonOp",
+    "ConstraintAttestation",
+    "compute_bound_request_sha256",
     "CompilationBundleResult",
     "CompilationDiagnostic",
     "DEFAULT_MAX_ENRICHMENT_RESPONSE_BYTES",

@@ -712,6 +712,9 @@
         const unmapped = r.unmapped_authoritative_claims.length
           ? `<div class="helper" style="margin-top:8px;"><strong>Unmapped Authoritative Claims:</strong> ${escapeHtml(r.unmapped_authoritative_claims.join(", "))}</div>`
           : "";
+        const attested = (r.attested_conditions && r.attested_conditions.length)
+          ? `<div class="helper" style="margin-top:8px;"><strong>Attested Conditions (not verified by SpecTrace):</strong><ul>${r.attested_conditions.map((a) => `<li><code>${escapeHtml(a.claim_ref)}</code>: <span class="badge warn">${escapeHtml(a.status_label || `confirmed by reviewer ${a.reviewer_id}, not verified by SpecTrace`)}</span>${a.claim_text ? ` — ${escapeHtml(a.claim_text)}` : ""}</li>`).join("")}</ul></div>`
+          : "";
         card.innerHTML = `
           <h3>
             <code>${escapeHtml(r.requirement_id)}</code>
@@ -721,6 +724,7 @@
           </h3>
           <div class="req-meta">${escapeHtml(r.summary || "Evaluated by M4 Independent Verification Oracle.")}</div>
           ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Assertion</th><th>Claim</th><th>Verdict</th><th>Reason</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-inline">No executable assertions mapped for this requirement.</div>`}
+          ${attested}
           ${unmapped}
         `;
         container.appendChild(card);

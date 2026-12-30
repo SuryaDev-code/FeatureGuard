@@ -1057,6 +1057,19 @@ def _serialize_run_detail(run_id: str, rec: Any) -> dict[str, Any]:
                     "unmapped_authoritative_claims": list(rv.unmapped_authoritative_claims),
                     "setup_assertions": [_serialize_assertion(a) for a in rv.setup_assertion_results],
                     "target_assertions": [_serialize_assertion(a) for a in rv.target_assertion_results],
+                    "attested_conditions": [
+                        {
+                            "claim_ref": att.claim_ref,
+                            "reviewer_id": att.reviewer_id,
+                            "request_sha256": att.request_sha256,
+                            "claim_text": att.claim_text,
+                            "rationale": att.rationale,
+                            "status_label": (
+                                f"confirmed by reviewer {att.reviewer_id}, not verified by SpecTrace"
+                            ),
+                        }
+                        for att in getattr(rv, "attested_conditions", ())
+                    ],
                 }
             )
     return {

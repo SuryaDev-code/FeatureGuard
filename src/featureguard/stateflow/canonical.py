@@ -8,7 +8,7 @@ Implements the M7.3 canonicalization contract:
 - Rejects unsupported types and post-NFC key collisions without repr()/str().
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from enum import Enum
 import hashlib
@@ -17,7 +17,12 @@ import math
 from typing import Any
 import unicodedata
 
-from featureguard.stateflow.models import StateModel
+from featureguard.stateflow.models import (
+    ActionBinding,
+    InitialStateSetup,
+    StateModel,
+    StateTransition,
+)
 
 
 CANONICALIZATION_VERSION = "sf-canon-v1.0"
@@ -67,6 +72,8 @@ def canonicalize_value(value: object) -> Any:
         dc_out: dict[str, Any] = {}
         for f in fields(value):
             norm_k = _nfc(f.name)
+            if isinstance(value, StateTransition) and f.name == "constraint_attestations" and not getattr(value, f.name):
+                continue
             dc_out[norm_k] = canonicalize_value(getattr(value, f.name))
         return {k: dc_out[k] for k in sorted(dc_out)}
     raise ValueError(
@@ -127,3 +134,38 @@ def canonical_state_model_payload(model: StateModel) -> dict[str, Any]:
 def canonical_state_model_sha256(model: StateModel) -> str:
     """Return deterministic SHA-256 digest of a StateModel."""
     return canonical_sha256(canonical_state_model_payload(model))
+
+
+def compute_bound_request_sha256(
+    binding: ActionBinding,
+    initial_setup: InitialStateSetup | None = None,
+    *,
+    env_refs: Mapping[str, str] | None = None,
+    non_secret_env_refs: Sequence[str] = (),
+) -> str:
+    """Return SHA-256 digest of the exact HTTP request and setup bound to an attestation (M27).
+
+    Never includes secret values — only env var reference names.
+    """
+    payload = {
+        "method": _nfc(binding.method.upper()),
+        "path_template": _nfc(binding.path_template),
+        "query_params": sorted((_nfc(k), _nfc(v)) for k, v in binding.query_params.items()),
+        "headers": sorted((_nfc(k.lower()), _nfc(v)) for k, v in binding.headers.items()),
+        "body_template": canonicalize_value(binding.body_template),
+        "binding_env_refs": sorted((_nfc(k), _nfc(v)) for k, v in binding.env_refs.items()),
+        "binding_non_secret_env_refs": sorted(_nfc(x) for x in binding.non_secret_env_refs),
+        "request_env_refs": sorted((_nfc(k), _nfc(v)) for k, v in (env_refs or {}).items()),
+        "request_non_secret_env_refs": sorted(_nfc(x) for x in non_secret_env_refs),
+        "setup_steps": (
+            [canonicalize_value(s) for s in initial_setup.setup_steps]
+            if initial_setup is not None
+            else []
+        ),
+        "initial_values": (
+            [canonicalize_value(iv) for iv in initial_setup.initial_values]
+            if initial_setup is not None
+            else []
+        ),
+    }
+    return canonical_sha256(payload)

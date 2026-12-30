@@ -131,6 +131,12 @@ class OutputWriter:
                 for ev in ev_items[:3]:
                     cit = f" [{ev['citation']}]" if ev.get("citation") else ""
                     self.field(label, f"{ev['assertion_id']} ({ev['claim_ref']}): {ev['reason']}{cit}")
+            for att in item.get("attested_conditions") or []:
+                label_txt = att.get("status_label") or (
+                    f"confirmed by reviewer {att.get('reviewer_id', '')}, not verified by SpecTrace"
+                )
+                claim_part = f" — {att['claim_text']}" if att.get("claim_text") else ""
+                self.field("Attested Condition", f"{att['claim_ref']}: {label_txt}{claim_part}")
             for lim in item.get("limitations") or []:
                 self.field("Limitation", lim)
             if item.get("investigation_next"):

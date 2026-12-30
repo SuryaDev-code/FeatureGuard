@@ -338,6 +338,32 @@ class OracleAssertion:
 
 
 @dataclass(frozen=True)
+class AttestedCondition:
+    """Reviewer-attested precondition or constraint bound to an exact request hash (M27).
+
+    Always displayed as 'confirmed by reviewer <reviewer_id>, not verified by SpecTrace'.
+    Never counted as an executed Oracle assertion.
+    """
+
+    claim_ref: str
+    requirement_id: str
+    reviewer_id: str
+    request_sha256: str
+    claim_text: str = ""
+    rationale: str = ""
+
+    def __post_init__(self) -> None:
+        _require_non_empty_str("claim_ref", self.claim_ref)
+        _require_non_empty_str("requirement_id", self.requirement_id)
+        _require_non_empty_str("reviewer_id", self.reviewer_id)
+        _require_non_empty_str("request_sha256", self.request_sha256)
+        if not isinstance(self.claim_text, str):
+            raise ValueError("claim_text must be a string.")
+        if not isinstance(self.rationale, str):
+            raise ValueError("rationale must be a string.")
+
+
+@dataclass(frozen=True)
 class RequirementBinding:
     """Links an AtomicRequirement to sequence scopes, setup assertions, and target assertions."""
 
@@ -346,6 +372,8 @@ class RequirementBinding:
     setup_assertions: tuple[OracleAssertion, ...] = ()
     target_assertions: tuple[OracleAssertion, ...] = ()
     non_evaluable_claim_refs: tuple[str, ...] = ()
+    attested_conditions: tuple[AttestedCondition, ...] = ()
+    require_precondition_coverage: bool = False
 
     def __post_init__(self) -> None:
         _require_non_empty_str("requirement_id", self.requirement_id)
@@ -359,6 +387,13 @@ class RequirementBinding:
             raise ValueError("non_evaluable_claim_refs must be a tuple.")
         for ref in self.non_evaluable_claim_refs:
             _require_non_empty_str("non_evaluable_claim_ref", ref)
+        if not isinstance(self.attested_conditions, tuple):
+            raise ValueError("attested_conditions must be a tuple.")
+        for att in self.attested_conditions:
+            if not isinstance(att, AttestedCondition):
+                raise ValueError("attested_conditions entries must be AttestedCondition.")
+        if not isinstance(self.require_precondition_coverage, bool):
+            raise ValueError("require_precondition_coverage must be a boolean.")
 
 
 @dataclass(frozen=True)
@@ -482,6 +517,7 @@ class RequirementVerificationResult:
     invariant_results: tuple[InvariantVerificationResult, ...] = ()
     unmapped_authoritative_claims: tuple[str, ...] = ()
     summary: str = ""
+    attested_conditions: tuple[AttestedCondition, ...] = ()
 
     def __post_init__(self) -> None:
         _require_non_empty_str("requirement_id", self.requirement_id)
@@ -498,6 +534,7 @@ class RequirementVerificationResult:
         _require_tuple("target_assertion_results", self.target_assertion_results)
         _require_tuple("invariant_results", self.invariant_results)
         _require_tuple("unmapped_authoritative_claims", self.unmapped_authoritative_claims)
+        _require_tuple("attested_conditions", self.attested_conditions)
 
 
 @dataclass(frozen=True)

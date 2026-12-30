@@ -1408,6 +1408,11 @@ def run_verification_workflow(
     )
 
     # 7. M6 Scenario Compilation (STRICT_BUNDLE only)
+    verified_reviewer = (
+        request.model_approval_record.reviewer_id
+        if (approval_verified_out is True and request.model_approval_record is not None)
+        else None
+    )
     bundle = compile_scenarios(
         gen.scenarios,
         model,
@@ -1418,6 +1423,7 @@ def run_verification_workflow(
         limits=limits.stateflow,
         env_refs=request.env_refs,
         non_secret_env_refs=request.non_secret_env_refs,
+        attested_reviewer_id=verified_reviewer,
     )
     for c_diag in bundle.diagnostics:
         diags.append(

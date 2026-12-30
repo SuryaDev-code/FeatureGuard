@@ -45,6 +45,7 @@ from featureguard.explainer.models import (
 from featureguard.oracle.models import (
     AssertionKind,
     AssertionResult,
+    AttestedCondition,
     EvidenceCitation,
     ImplementationStatus,
     InvariantVerificationResult,
@@ -96,6 +97,7 @@ from featureguard.stateflow.models import (
     BindingOrigin,
     ClaimSourceRef,
     ComparisonOp,
+    ConstraintAttestation,
     DependencyKind,
     EntityLifecycleEffect,
     EntityLifecycleOp,
@@ -415,6 +417,15 @@ class _ObsExpectationS(_Strict):
     expected: Any = None
 
 
+class _ConstraintAttestationS(_Strict):
+    claim_ref: StrictStr
+    source_claim: _ClaimRefS
+    request_sha256: StrictStr
+    rationale: StrictStr = ""
+    claim_text: StrictStr = ""
+    request_summary: dict[str, Any] = Field(default_factory=dict)
+
+
 class _TransitionS(_Strict):
     transition_id: StrictStr
     name: StrictStr
@@ -429,6 +440,7 @@ class _TransitionS(_Strict):
     expected_statuses: list[_ExpectedStatusS] = Field(default_factory=list)
     expected_observations: list[_ObsExpectationS] = Field(default_factory=list)
     unspecified_details: list[StrictStr] = Field(default_factory=list)
+    constraint_attestations: list[_ConstraintAttestationS] = Field(default_factory=list)
 
 
 class _StateInvariantS(_Strict):
@@ -630,6 +642,23 @@ def _ser_model(m: StateModel) -> dict[str, Any]:
                 "preconditions": [_ser_cond(c) for c in t.preconditions],
                 "transition_id": t.transition_id,
                 "unspecified_details": list(t.unspecified_details),
+                **(
+                    {
+                        "constraint_attestations": [
+                            {
+                                "claim_ref": att.claim_ref,
+                                "claim_text": att.claim_text,
+                                "rationale": att.rationale,
+                                "request_sha256": att.request_sha256,
+                                "request_summary": _unfreeze(att.request_summary),
+                                "source_claim": _ser_cref(att.source_claim),
+                            }
+                            for att in t.constraint_attestations
+                        ]
+                    }
+                    if t.constraint_attestations
+                    else {}
+                ),
             }
             for t in m.transitions
         ],
@@ -797,6 +826,17 @@ def _de_model(m: _StateModelS) -> StateModel:
                     for o in t.expected_observations
                 ),
                 unspecified_details=tuple(t.unspecified_details),
+                constraint_attestations=tuple(
+                    ConstraintAttestation(
+                        claim_ref=att.claim_ref,
+                        source_claim=_de_cref(att.source_claim),
+                        request_sha256=att.request_sha256,
+                        rationale=att.rationale,
+                        claim_text=att.claim_text,
+                        request_summary=att.request_summary,
+                    )
+                    for att in t.constraint_attestations
+                ),
             )
             for t in m.transitions
         ),
@@ -1240,6 +1280,15 @@ class _InvariantResultS(_Strict):
     reason: StrictStr = ""
 
 
+class _AttestedConditionS(_Strict):
+    claim_ref: StrictStr
+    requirement_id: StrictStr
+    reviewer_id: StrictStr
+    request_sha256: StrictStr
+    claim_text: StrictStr = ""
+    rationale: StrictStr = ""
+
+
 class _ReqVerResultS(_Strict):
     requirement_id: StrictStr
     title: StrictStr
@@ -1253,6 +1302,7 @@ class _ReqVerResultS(_Strict):
     invariant_results: list[_InvariantResultS] = Field(default_factory=list)
     unmapped_authoritative_claims: list[StrictStr] = Field(default_factory=list)
     summary: StrictStr = ""
+    attested_conditions: list[_AttestedConditionS] = Field(default_factory=list)
 
 
 class _VerificationReportS(_Strict):
@@ -1486,6 +1536,23 @@ def serialize_verification_report(report: VerificationReport) -> dict[str, Any]:
                 "title": r.title,
                 "unmapped_authoritative_claims": list(r.unmapped_authoritative_claims),
                 "verdict": r.verdict.value,
+                **(
+                    {
+                        "attested_conditions": [
+                            {
+                                "claim_ref": att.claim_ref,
+                                "claim_text": att.claim_text,
+                                "rationale": att.rationale,
+                                "request_sha256": att.request_sha256,
+                                "requirement_id": att.requirement_id,
+                                "reviewer_id": att.reviewer_id,
+                            }
+                            for att in r.attested_conditions
+                        ]
+                    }
+                    if r.attested_conditions
+                    else {}
+                ),
             }
             for r in report.requirement_results
         ],
@@ -1555,6 +1622,17 @@ def _de_report_model(p: _VerificationReportS) -> VerificationReport:
                 invariant_results=tuple(_de_inv_res(i) for i in r.invariant_results),
                 unmapped_authoritative_claims=tuple(r.unmapped_authoritative_claims),
                 summary=r.summary,
+                attested_conditions=tuple(
+                    AttestedCondition(
+                        claim_ref=att.claim_ref,
+                        requirement_id=att.requirement_id,
+                        reviewer_id=att.reviewer_id,
+                        request_sha256=att.request_sha256,
+                        claim_text=att.claim_text,
+                        rationale=att.rationale,
+                    )
+                    for att in r.attested_conditions
+                ),
             )
             for r in p.requirement_results
         ),

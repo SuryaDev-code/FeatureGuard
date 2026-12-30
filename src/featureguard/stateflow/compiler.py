@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlsplit
 from featureguard.models import TestSequence, TestStep
 from featureguard.oracle.models import (
     AssertionKind,
+    AttestedCondition,
     OracleAssertion,
     OracleMapping,
     RequirementBinding,
@@ -33,6 +34,7 @@ from featureguard.requirements.models import (
 )
 from featureguard.runner.secrets import MalformedSecretReferenceError, SecretReference
 from featureguard.runner.variables import VariableError, extract_variable
+from featureguard.stateflow.canonical import compute_bound_request_sha256
 from featureguard.stateflow.config import StateFlowLimits
 from featureguard.stateflow.models import (
     ActionBinding,
@@ -1118,6 +1120,12 @@ def _compile_oracle(
     spec: ExpectedBehaviourSpec,
     execution: ExecutionArtifact,
     initial_setup: InitialStateSetup | None,
+    *,
+    is_stateless_single_step: bool = False,
+    binding_map: Mapping[str, ActionBinding] | None = None,
+    attested_reviewer_id: str | None = None,
+    env_refs: Mapping[str, str] | None = None,
+    non_secret_env_refs: Sequence[str] = (),
 ) -> OracleArtifact:
     diags: list[CompilationDiagnostic] = []
     if not scenario.authoritative:
@@ -1350,7 +1358,7 @@ def _compile_oracle(
                     req_target_assertions.append(assertion)
                     asserted_refs_for_req.add(claim_ref)
 
-        # Classify all authoritative expected_outcomes and constraints not covered by target_assertions
+        # Classify all authoritative expected_outcomes, constraints (and preconditions for stateless single-step)
         required_refs = [
             f"expected_outcomes[{idx}]"
             for idx, c in enumerate(req.expected_outcomes)
@@ -1360,7 +1368,72 @@ def _compile_oracle(
             for idx, c in enumerate(req.constraints)
             if c.provenance in _AUTHORITATIVE_PROVENANCES
         ]
-        non_eval_refs = tuple(r for r in required_refs if r not in asserted_refs_for_req)
+        if is_stateless_single_step:
+            required_refs.extend(
+                f"preconditions[{idx}]"
+                for idx, c in enumerate(req.preconditions)
+                if c.provenance in _AUTHORITATIVE_PROVENANCES
+            )
+
+        setup_asserted_refs = {a.claim_ref for a in req_setup_assertions}
+        req_attested: list[AttestedCondition] = []
+        attested_refs_for_req: set[str] = set()
+        if binding_map is not None:
+            for lk in req_links:
+                tr = tr_by_id[lk.transition_id]
+                if not tr.constraint_attestations:
+                    continue
+                b_obj = binding_map.get(lk.transition_id)
+                if b_obj is None:
+                    continue
+                actual_req_sha = compute_bound_request_sha256(
+                    b_obj,
+                    initial_setup,
+                    env_refs=env_refs,
+                    non_secret_env_refs=non_secret_env_refs,
+                )
+                for att in tr.constraint_attestations:
+                    if att.source_claim.requirement_id != req_id:
+                        continue
+                    if not attested_reviewer_id or not attested_reviewer_id.strip():
+                        diags.append(
+                            CompilationDiagnostic(
+                                "ATTESTATION_UNAPPROVED",
+                                ValidationIssueSeverity.WARNING,
+                                "oracle",
+                                att.claim_ref,
+                                f"Attestation for {req_id}.{att.claim_ref} ignored: model approval reviewer is not verified.",
+                            )
+                        )
+                        continue
+                    if actual_req_sha != att.request_sha256:
+                        diags.append(
+                            CompilationDiagnostic(
+                                "ATTESTATION_REQUEST_MISMATCH",
+                                ValidationIssueSeverity.WARNING,
+                                "oracle",
+                                att.claim_ref,
+                                f"Attestation for {req_id}.{att.claim_ref} ignored: bound request or setup differs from the approved attestation.",
+                            )
+                        )
+                        continue
+                    if att.claim_ref not in attested_refs_for_req:
+                        attested_refs_for_req.add(att.claim_ref)
+                        req_attested.append(
+                            AttestedCondition(
+                                claim_ref=att.claim_ref,
+                                requirement_id=req_id,
+                                reviewer_id=attested_reviewer_id.strip(),
+                                request_sha256=att.request_sha256,
+                                claim_text=att.claim_text,
+                                rationale=att.rationale,
+                            )
+                        )
+
+        covered_by_assertions_or_att = set(asserted_refs_for_req) | attested_refs_for_req
+        if is_stateless_single_step:
+            covered_by_assertions_or_att |= setup_asserted_refs
+        non_eval_refs = tuple(r for r in required_refs if r not in covered_by_assertions_or_att)
 
         all_asserted_refs.extend(sorted(asserted_refs_for_req))
         all_non_eval_refs.extend(non_eval_refs)
@@ -1372,6 +1445,8 @@ def _compile_oracle(
                 setup_assertions=tuple(req_setup_assertions),
                 target_assertions=tuple(req_target_assertions),
                 non_evaluable_claim_refs=non_eval_refs,
+                attested_conditions=tuple(req_attested),
+                require_precondition_coverage=is_stateless_single_step,
             )
         )
 
@@ -1489,6 +1564,7 @@ def compile_scenario(
     limits: StateFlowLimits | None = None,
     env_refs: Mapping[str, str] | None = None,
     non_secret_env_refs: Sequence[str] = (),
+    attested_reviewer_id: str | None = None,
 ) -> ScenarioCompilationResult:
     """Compile a single ValidatedScenario into separate M2 execution and M4 Oracle artifacts."""
     if not isinstance(model, StateModel):
@@ -1556,7 +1632,19 @@ def compile_scenario(
         exec_env_refs=exec_env_refs,
         non_secret_set=non_secret_set,
     )
-    oracle = _compile_oracle(scenario, tr_by_id, spec, execution, initial_setup)
+    is_stateless_single_step = (not model.variables) and (len(scenario.steps) == 1)
+    oracle = _compile_oracle(
+        scenario,
+        tr_by_id,
+        spec,
+        execution,
+        initial_setup,
+        is_stateless_single_step=is_stateless_single_step,
+        binding_map=binding_map,
+        attested_reviewer_id=attested_reviewer_id,
+        env_refs=env_refs,
+        non_secret_env_refs=non_secret_env_refs,
+    )
     return ScenarioCompilationResult(scenario_id=sc_id, execution=execution, oracle=oracle)
 
 
@@ -1576,6 +1664,9 @@ def _merge_oracle_mappings(
     merged_target: dict[str, list[OracleAssertion]] = {}
     merged_asserted_refs: dict[str, set[str]] = {}
     merged_non_eval_candidates: dict[str, list[str]] = {}
+    merged_attested: dict[str, list[AttestedCondition]] = {}
+    merged_attested_refs: dict[str, set[str]] = {}
+    merged_req_precond: dict[str, bool] = {}
 
     for mapping in valid_mappings:
         for b in mapping.bindings:
@@ -1586,11 +1677,20 @@ def _merge_oracle_mappings(
                 merged_target[b.requirement_id] = []
                 merged_asserted_refs[b.requirement_id] = set()
                 merged_non_eval_candidates[b.requirement_id] = []
+                merged_attested[b.requirement_id] = []
+                merged_attested_refs[b.requirement_id] = set()
+                merged_req_precond[b.requirement_id] = False
             merged_scopes[b.requirement_id].extend(b.scopes)
             merged_setup[b.requirement_id].extend(b.setup_assertions)
             merged_target[b.requirement_id].extend(b.target_assertions)
+            if b.require_precondition_coverage:
+                merged_req_precond[b.requirement_id] = True
             for a in b.target_assertions:
                 merged_asserted_refs[b.requirement_id].add(a.claim_ref)
+            for att in b.attested_conditions:
+                if att.claim_ref not in merged_attested_refs[b.requirement_id]:
+                    merged_attested_refs[b.requirement_id].add(att.claim_ref)
+                    merged_attested[b.requirement_id].append(att)
             for ref in b.non_evaluable_claim_refs:
                 if ref not in merged_non_eval_candidates[b.requirement_id]:
                     merged_non_eval_candidates[b.requirement_id].append(ref)
@@ -1601,6 +1701,7 @@ def _merge_oracle_mappings(
             ref
             for ref in merged_non_eval_candidates[req_id]
             if ref not in merged_asserted_refs[req_id]
+            and ref not in merged_attested_refs[req_id]
         )
         merged_bindings.append(
             RequirementBinding(
@@ -1609,6 +1710,8 @@ def _merge_oracle_mappings(
                 setup_assertions=tuple(merged_setup[req_id]),
                 target_assertions=tuple(merged_target[req_id]),
                 non_evaluable_claim_refs=final_non_eval,
+                attested_conditions=tuple(merged_attested[req_id]),
+                require_precondition_coverage=merged_req_precond[req_id],
             )
         )
 
@@ -1640,6 +1743,7 @@ def compile_scenarios(
     limits: StateFlowLimits | None = None,
     env_refs: Mapping[str, str] | None = None,
     non_secret_env_refs: Sequence[str] = (),
+    attested_reviewer_id: str | None = None,
 ) -> CompilationBundleResult:
     """Deterministically compile a sequence of ValidatedScenarios into a CompilationBundleResult."""
     if not isinstance(model, StateModel):
@@ -1684,6 +1788,7 @@ def compile_scenarios(
             limits=active_limits,
             env_refs=env_refs,
             non_secret_env_refs=non_secret_env_refs,
+            attested_reviewer_id=attested_reviewer_id,
         )
         results.append(res)
         if res.execution.sequence is not None:

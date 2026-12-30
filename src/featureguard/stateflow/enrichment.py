@@ -412,6 +412,10 @@ def _expected_model_elements(
         for idx, obs in enumerate(tr.expected_observations):
             obs_claims = (obs.source_claim,) if obs.source_claim is not None else ()
             expected[("observation", f"{tr.transition_id}:obs:{idx}")] = obs_claims
+        for att in tr.constraint_attestations:
+            expected[("constraint_attestation", f"{tr.transition_id}:{att.claim_ref}")] = (
+                att.source_claim,
+            )
     for inv in model.invariants:
         inv_claims = [inv.source_claim]
         if inv.condition is not None:
