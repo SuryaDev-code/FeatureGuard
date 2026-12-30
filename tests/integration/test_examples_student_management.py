@@ -555,13 +555,13 @@ class TestExamplesStudentManagement(unittest.TestCase):
             mapping = _build_imperfect_mapping("SPEC-EX-IMP", "SEQ-IMP")
             report = evaluate_spec(spec, mapping, {"SEQ-IMP": seq}, {"SEQ-IMP": trace})
             verdicts = {r.requirement_id: r.implementation_status for r in report.requirement_results}
-            # M4 maps OracleVerdictKind.FAIL -> ImplementationStatus.PARTIALLY_IMPLEMENTED.
+            # M26: FAIL with zero passed assertions maps to MISSING; mixed pass+fail stays PARTIALLY_IMPLEMENTED.
             self.assertEqual(
                 verdicts,
                 {
                     "REQ-001": ImplementationStatus.IMPLEMENTED,
                     "REQ-002": ImplementationStatus.PARTIALLY_IMPLEMENTED,
-                    "REQ-003": ImplementationStatus.PARTIALLY_IMPLEMENTED,
+                    "REQ-003": ImplementationStatus.MISSING,
                     "REQ-004": ImplementationStatus.UNVERIFIED,
                 },
             )

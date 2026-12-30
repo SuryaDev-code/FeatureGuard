@@ -892,10 +892,17 @@ def _authoritative_outcome_and_constraint_refs(req: AtomicRequirement) -> set[st
     return refs
 
 
-def _implementation_status_for_verdict(verdict: OracleVerdictKind) -> ImplementationStatus:
+def _implementation_status_for_verdict(
+    verdict: OracleVerdictKind,
+    *,
+    passed_count: int = 0,
+    failed_count: int = 0,
+) -> ImplementationStatus:
     if verdict is OracleVerdictKind.PASS:
         return ImplementationStatus.IMPLEMENTED
     if verdict is OracleVerdictKind.FAIL:
+        if failed_count > 0 and passed_count == 0:
+            return ImplementationStatus.MISSING
         return ImplementationStatus.PARTIALLY_IMPLEMENTED
     return ImplementationStatus.UNVERIFIED
 
@@ -1011,12 +1018,23 @@ def _evaluate_requirement(
         verdict = OracleVerdictKind.PASS
         summary = "All authoritative target assertions passed."
 
+    passed_count = sum(1 for r in target_results if r.verdict is OracleVerdictKind.PASS) + sum(
+        1 for ir in inv_results if ir.verdict is OracleVerdictKind.PASS
+    )
+    failed_count = sum(1 for r in target_results if r.verdict is OracleVerdictKind.FAIL) + sum(
+        1 for ir in inv_results if ir.verdict is OracleVerdictKind.FAIL
+    )
+
     return RequirementVerificationResult(
         requirement_id=req.requirement_id,
         title=req.title,
         spec_status=req.status,
         verdict=verdict,
-        implementation_status=_implementation_status_for_verdict(verdict),
+        implementation_status=_implementation_status_for_verdict(
+            verdict,
+            passed_count=passed_count,
+            failed_count=failed_count,
+        ),
         authoritative_claim_count=auth_count,
         non_authoritative_claim_count=non_auth_count,
         setup_assertion_results=tuple(setup_results),
@@ -1085,9 +1103,9 @@ def evaluate_spec(
         overall = OracleVerdictKind.INSUFFICIENT_EVIDENCE
     elif any(v is OracleVerdictKind.BLOCKED_BY_SPEC for v in all_verdicts):
         overall = OracleVerdictKind.BLOCKED_BY_SPEC
-    elif any(r.verdict is OracleVerdictKind.PASS for r in req_results) or any(
-        g.verdict is OracleVerdictKind.PASS for g in global_inv_tuple
-    ):
+    elif any(v is OracleVerdictKind.NOT_EVALUABLE for v in all_verdicts):
+        overall = OracleVerdictKind.NOT_EVALUABLE
+    elif all_verdicts and all(v is OracleVerdictKind.PASS for v in all_verdicts):
         overall = OracleVerdictKind.PASS
     else:
         overall = OracleVerdictKind.NOT_EVALUABLE

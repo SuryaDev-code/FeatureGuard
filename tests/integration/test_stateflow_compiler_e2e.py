@@ -349,7 +349,7 @@ class TestStateFlowCompilerE2E(unittest.TestCase):
         by_req = {r.requirement_id: r for r in report.requirement_results}
         self.assertEqual(by_req["REQ-001"].verdict, OracleVerdictKind.PASS)
         self.assertEqual(by_req["REQ-002"].verdict, OracleVerdictKind.FAIL)
-        self.assertEqual(by_req["REQ-002"].implementation_status, ImplementationStatus.PARTIALLY_IMPLEMENTED)
+        self.assertEqual(by_req["REQ-002"].implementation_status, ImplementationStatus.MISSING)
 
     def test_e2e_incomplete_execution_timeout_returns_insufficient_evidence(self) -> None:
         spec, bundle = _build_e2e_artifacts(with_setup_step=False)

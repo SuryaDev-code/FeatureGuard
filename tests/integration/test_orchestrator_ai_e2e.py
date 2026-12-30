@@ -522,7 +522,8 @@ class TestAIWorkflowE2E(unittest.TestCase):
         self.assertEqual(res_pass.status, WorkflowStatus.COMPLETED)
         self.assertIs(res_pass.model_approval_verified, True)
         assert res_pass.verification_report is not None
-        self.assertEqual(res_pass.verification_report.overall_verdict, OracleVerdictKind.PASS)
+        # M26: overall is PASS only when every requirement and global invariant is PASS.
+        self.assertEqual(res_pass.verification_report.overall_verdict, OracleVerdictKind.NOT_EVALUABLE)
         self.assertEqual(
             {r.requirement_id: r.implementation_status for r in res_pass.verification_report.requirement_results},
             {"REQ-001": ImplementationStatus.IMPLEMENTED, "REQ-002": ImplementationStatus.IMPLEMENTED},

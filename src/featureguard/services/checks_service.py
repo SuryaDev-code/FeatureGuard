@@ -30,7 +30,11 @@ from featureguard.project import (
     save_artifact,
     write_atomic_json_file,
 )
-from featureguard.requirements.models import ExpectedBehaviourSpec, ProvenanceKind
+from featureguard.requirements.models import (
+    ExpectedBehaviourSpec,
+    ProvenanceKind,
+    RequirementStatus,
+)
 from featureguard.services.binding_bridge_service import (
     _ENV_MUSTACHE_RE,
     _SINGLE_BRACE_RE,
@@ -225,12 +229,36 @@ class StatelessChecksService:
                 if c.provenance in _AUTHORITATIVE_PROVENANCES
             ]
             action_auth = req.action.provenance in _AUTHORITATIVE_PROVENANCES
-            checkable = action_auth and bool(auth_outcomes)
+            has_ambiguities = bool(req.ambiguities)
+            status_clear = req.status is RequirementStatus.CLEAR
+            checkable = action_auth and bool(auth_outcomes) and status_clear and not has_ambiguities
             reason: str | None = None
-            if not action_auth:
+            if req.status is RequirementStatus.CONFLICTING:
+                reason = (
+                    f"Requirement status is {req.status.value!r}. "
+                    "Fix the conflicting requirement text and re-run 'featureguard requirements analyze'."
+                )
+            elif not status_clear:
+                amb_part = (
+                    f" ({len(req.ambiguities)} open ambiguity/question(s))"
+                    if has_ambiguities
+                    else ""
+                )
+                reason = (
+                    f"Requirement status is {req.status.value!r}{amb_part}. "
+                    f"Resolve with: 'featureguard requirements review {spec_name} --export-template clarifications.json' "
+                    f"then 'featureguard requirements review {spec_name} --answer-file clarifications.json --overwrite'."
+                )
+            elif not action_auth:
                 reason = f"Requirement action provenance is {req.action.provenance.value!r}, not authoritative."
             elif not auth_outcomes:
                 reason = "Requirement has no authoritative expected_outcomes claim."
+            elif has_ambiguities:
+                reason = (
+                    f"Requirement has {len(req.ambiguities)} open ambiguity/question(s). "
+                    f"Resolve with: 'featureguard requirements review {spec_name} --export-template clarifications.json' "
+                    f"then 'featureguard requirements review {spec_name} --answer-file clarifications.json --overwrite'."
+                )
 
             suggested_status = (
                 _suggest_status([o["text"] for o in auth_outcomes]) if checkable else None
@@ -384,6 +412,17 @@ class StatelessChecksService:
                 for i, c in enumerate(req.expected_outcomes)
                 if c.provenance in _AUTHORITATIVE_PROVENANCES
             }
+            if req.status is RequirementStatus.CONFLICTING:
+                raise ServiceValidationError(
+                    f"{req_id}: status is {req.status.value!r} and cannot be checked. "
+                    "Fix the conflicting requirement text and re-run 'featureguard requirements analyze'."
+                )
+            if req.status is not RequirementStatus.CLEAR:
+                raise ServiceValidationError(
+                    f"{req_id}: status is {req.status.value!r} and cannot be checked. "
+                    f"Resolve with: 'featureguard requirements review {spec_name} --export-template clarifications.json' "
+                    f"then 'featureguard requirements review {spec_name} --answer-file clarifications.json --overwrite'."
+                )
             if req.action.provenance not in _AUTHORITATIVE_PROVENANCES:
                 raise ServiceValidationError(
                     f"{req_id}: action claim is not authoritative and cannot be checked."
@@ -391,6 +430,12 @@ class StatelessChecksService:
             if not auth_outcomes:
                 raise ServiceValidationError(
                     f"{req_id}: has no authoritative expected_outcomes claim and cannot be checked."
+                )
+            if req.ambiguities:
+                raise ServiceValidationError(
+                    f"{req_id}: has {len(req.ambiguities)} open ambiguity/question(s) and cannot be checked. "
+                    f"Resolve with: 'featureguard requirements review {spec_name} --export-template clarifications.json' "
+                    f"then 'featureguard requirements review {spec_name} --answer-file clarifications.json --overwrite'."
                 )
 
             outcome_ref = entry.get("outcome_claim_ref")

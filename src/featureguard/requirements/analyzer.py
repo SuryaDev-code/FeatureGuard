@@ -531,6 +531,16 @@ def _parse_section_payload(
                             ),
                         )
                     )
+        elif status is RequirementStatus.NEEDS_CLARIFICATION and not ambiguities:
+            ambiguities.append(
+                AmbiguityFlag(
+                    code="CLARIFICATION_REQUIRED",
+                    message="Requirement is marked needs_clarification without a specific ambiguity question.",
+                    question_for_user=(
+                        f"Please clarify the expected observable behaviour for: {title.strip()}"
+                    ),
+                )
+            )
 
         requirements.append(
             AtomicRequirement(

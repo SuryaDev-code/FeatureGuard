@@ -418,7 +418,7 @@ class TestOracleEndToEndPipeline(unittest.TestCase):
         self.assertTrue(by_req["REQ-001"].setup_assertion_results[0].redacted_placeholder_observed)
 
         self.assertEqual(by_req["REQ-002"].verdict, OracleVerdictKind.FAIL)
-        self.assertEqual(by_req["REQ-002"].implementation_status, ImplementationStatus.PARTIALLY_IMPLEMENTED)
+        self.assertEqual(by_req["REQ-002"].implementation_status, ImplementationStatus.MISSING)
 
         self.assertEqual(by_req["REQ-003"].verdict, OracleVerdictKind.INSUFFICIENT_EVIDENCE)
         self.assertEqual(by_req["REQ-003"].implementation_status, ImplementationStatus.UNVERIFIED)

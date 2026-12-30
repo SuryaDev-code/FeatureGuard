@@ -578,7 +578,7 @@ class TestOracleEvaluator(unittest.TestCase):
         ginv_full = {g.invariant_id: g for g in rep_full.global_invariant_results}
         self.assertEqual(ginv_full["GINV-STRUCT"].verdict, OracleVerdictKind.PASS)
         self.assertEqual(ginv_full["GINV-STRUCT"].evaluation_basis, "explicit_oracle_assertions")
-        self.assertEqual(rep_full.overall_verdict, OracleVerdictKind.PASS)
+        self.assertEqual(rep_full.overall_verdict, OracleVerdictKind.NOT_EVALUABLE)
         self.assertEqual(rep_full.counts_by_verdict["not_evaluable"], 1)
 
         # Global invariant FAIL when seq-2 fails -> global invariant FAIL & overall FAIL
