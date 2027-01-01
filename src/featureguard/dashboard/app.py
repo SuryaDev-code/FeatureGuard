@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import secrets
@@ -17,6 +18,8 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+import httpx
+import logging
 from pydantic import BaseModel, Field
 
 from featureguard.dashboard.m10_nav import (
@@ -25,6 +28,7 @@ from featureguard.dashboard.m10_nav import (
     DeepAnalysisSnapshotStore,
     read_safe_source_excerpt,
 )
+from featureguard.llm import LLMConfig, OllamaProvider
 from featureguard.project import ArtifactCategory
 from featureguard.services import (
     CandidateService,
@@ -34,7 +38,9 @@ from featureguard.services import (
     RequirementReviewService,
     ServiceApprovalError,
     ServiceError,
+    ServiceExecutionError,
     ServiceNotFoundError,
+    StatelessChecksService,
     VerificationService,
 )
 
@@ -92,6 +98,42 @@ class ReportGeneratePayload(BaseModel):
     run_name: str = Field(..., min_length=1, max_length=120)
     format: Literal["json", "markdown"]
     overwrite: bool = True
+
+
+class WizardAnalyzePayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    rules_text: str = Field(..., min_length=1, max_length=32000)
+    model: str | None = Field(default=None, max_length=120)
+
+
+class WizardClarifyItemPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    clarification_id: str = Field(default="", max_length=120)
+    requirement_id: str = Field(..., min_length=1, max_length=120)
+    question: str = Field(..., min_length=1, max_length=2000)
+    answer: str = Field(default="", max_length=4000)
+    target_field: Literal["", "actor", "preconditions", "action", "expected_outcomes", "constraints"] = ""
+    target_claim_index: int | None = None
+    resolved: bool = False
+
+
+class WizardClarifyPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    answers: list[WizardClarifyItemPayload] = Field(..., min_length=1, max_length=200)
+
+
+_WIZARD_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+_WIZARD_OLLAMA_TIMEOUT_S = 300.0
+_WIZARD_PREFERRED_MODEL = "qwen2.5-coder:7b"
+_WIZARD_NO_RULES_MSG = (
+    "I couldn't find a rule in that. Write what the app should do, "
+    "for example: A visitor who is not logged in cannot open /warden."
+)
+_WIZARD_UNEXPECTED_MSG = "Something unexpected went wrong. Please try again."
+_logger = logging.getLogger(__name__)
 
 
 _SAFE_DOWNLOAD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -157,6 +199,7 @@ def create_dashboard_app(
         verification_service=ver_svc,
     )
     rep_svc = report_service or ReportService(verification_service=ver_svc)
+    checks_svc = StatelessChecksService()
     state = _DashboardState()
     csrf_token = secrets.token_urlsafe(32)
     snapshot_store = DeepAnalysisSnapshotStore()
@@ -305,13 +348,14 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         recent_runs: list[dict[str, Any]] = []
-        for art in run_artifacts[:20]:
+        for art in run_artifacts:
             try:
                 rec = ver_svc.load_run(root, art.name)
+                is_finished = rec.verification_report is not None
                 verdict = (
                     rec.verification_report.overall_verdict.value
-                    if rec.verification_report is not None
-                    else "none"
+                    if is_finished
+                    else "unfinished"
                 )
                 req_counts: dict[str, int] = {}
                 if rec.verification_report is not None:
@@ -324,6 +368,7 @@ def create_dashboard_app(
                         "workflow_id": rec.workflow_id,
                         "spec_id": rec.spec_id,
                         "status": rec.status.value,
+                        "is_finished": is_finished,
                         "overall_verdict": verdict,
                         **_summarize_run_verdicts(rec),
                         "has_assertion_meta": rec.assertion_meta_ref is not None,
@@ -336,10 +381,16 @@ def create_dashboard_app(
                     {
                         "run_id": art.name,
                         "status": "invalid",
+                        "is_finished": False,
                         "overall_verdict": "invalid",
                         "error": "Persisted run record failed validation.",
                     }
                 )
+        recent_runs.sort(
+            key=lambda item: (item.get("recorded_at") or "", item.get("run_id") or ""),
+            reverse=True,
+        )
+        recent_runs = recent_runs[:20]
 
         return {
             "project_selected": True,
@@ -800,10 +851,11 @@ def create_dashboard_app(
         for art in run_artifacts:
             try:
                 rec = ver_svc.load_run(root, art.name)
+                is_finished = rec.verification_report is not None
                 verdict = (
                     rec.verification_report.overall_verdict.value
-                    if rec.verification_report is not None
-                    else "none"
+                    if is_finished
+                    else "unfinished"
                 )
                 items.append(
                     {
@@ -811,6 +863,7 @@ def create_dashboard_app(
                         "workflow_id": rec.workflow_id,
                         "spec_id": rec.spec_id,
                         "status": rec.status.value,
+                        "is_finished": is_finished,
                         "overall_verdict": verdict,
                         **_summarize_run_verdicts(rec),
                         "has_assertion_meta": rec.assertion_meta_ref is not None,
@@ -826,10 +879,15 @@ def create_dashboard_app(
                     {
                         "run_id": art.name,
                         "status": "invalid",
+                        "is_finished": False,
                         "overall_verdict": "invalid",
                         "error": "Persisted run record failed validation.",
                     }
                 )
+        items.sort(
+            key=lambda item: (item.get("recorded_at") or "", item.get("run_id") or ""),
+            reverse=True,
+        )
         return {"runs": items}
 
     @app.get("/api/runs/{run_id}")
@@ -929,6 +987,275 @@ def create_dashboard_app(
             "gaps": gaps,
             "warnings": list(result.warnings),
         }
+
+    @app.get("/api/wizard/models")
+    def wizard_list_models() -> dict[str, Any]:
+        """List installed local Ollama models (loopback only)."""
+        try:
+            with httpx.Client(
+                follow_redirects=False,
+                trust_env=False,
+                timeout=httpx.Timeout(5.0),
+            ) as client:
+                resp = client.get(f"{_WIZARD_OLLAMA_BASE_URL}/api/tags")
+        except httpx.TimeoutException:
+            return {
+                "available": False,
+                "models": [],
+                "default_model": None,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "error": "Your local AI (Ollama) took too long to respond.",
+            }
+        except httpx.HTTPError:
+            return {
+                "available": False,
+                "models": [],
+                "default_model": None,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "error": "Your local AI (Ollama) is not running. Start Ollama and try again.",
+            }
+        if resp.status_code != 200:
+            return {
+                "available": False,
+                "models": [],
+                "default_model": None,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "error": "Your local AI (Ollama) returned an unexpected response.",
+            }
+        try:
+            payload = resp.json()
+        except ValueError:
+            return {
+                "available": False,
+                "models": [],
+                "default_model": None,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "error": "Could not read the list of models from Ollama.",
+            }
+        models: list[str] = []
+        for entry in payload.get("models", []) if isinstance(payload, dict) else []:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+                models.append(entry["name"].strip())
+        if not models:
+            return {
+                "available": True,
+                "models": [],
+                "default_model": None,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "error": "Ollama is running, but no models are installed yet.",
+            }
+        preferred = _WIZARD_PREFERRED_MODEL if _WIZARD_PREFERRED_MODEL in models else models[0]
+        return {
+            "available": True,
+            "models": models,
+            "default_model": preferred,
+            "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+            "error": None,
+        }
+
+    @app.post("/api/wizard/requirements/analyze")
+    def wizard_analyze_requirements(payload: WizardAnalyzePayload) -> dict[str, Any]:
+        root = _require_project()
+        rules_text = payload.rules_text.strip()
+        if not rules_text:
+            raise HTTPException(status_code=400, detail="Write at least one rule before continuing.")
+
+        selected_model = (payload.model or "").strip()
+        if not selected_model:
+            info = wizard_list_models()
+            if not info["available"] or not info["default_model"]:
+                raise HTTPException(
+                    status_code=503,
+                    detail=info["error"] or "Your local AI (Ollama) is not ready.",
+                )
+            selected_model = info["default_model"]
+
+        spec_name = _auto_artifact_name("rules")
+        provider = OllamaProvider(
+            LLMConfig(
+                provider="ollama",
+                model=selected_model,
+                base_url=_WIZARD_OLLAMA_BASE_URL,
+                timeout_s=_WIZARD_OLLAMA_TIMEOUT_S,
+                allow_cloud_fallback=False,
+            )
+        )
+        try:
+            result = req_svc.analyze_requirements(
+                root,
+                rules_text,
+                provider,
+                spec_name=spec_name,
+                overwrite=False,
+            )
+        except ServiceExecutionError as exc:
+            msg = str(exc).lower()
+            if "timed out" in msg or "timeout" in msg:
+                detail = "The local AI took too long to reply. Try a smaller model or shorter rules."
+            elif "connect" in msg or "refused" in msg or "unreachable" in msg:
+                detail = "Your local AI (Ollama) is not running. Start Ollama and try again."
+            else:
+                detail = "The local AI could not read these rules. Try rephrasing each rule on its own line."
+            raise HTTPException(status_code=502, detail=detail) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _logger.exception("Unexpected error in wizard_analyze_requirements")
+            raise HTTPException(status_code=500, detail=_WIZARD_UNEXPECTED_MSG) from exc
+
+        if not result.spec.requirements:
+            raise HTTPException(status_code=400, detail=_WIZARD_NO_RULES_MSG)
+
+        try:
+            ambiguities = [
+                {"clarification_id": f"CLR-{idx:03d}", **item}
+                for idx, item in enumerate(
+                    req_svc.list_open_ambiguities(root, spec_name=result.spec_name),
+                    start=1,
+                )
+            ]
+            return {
+                "spec_name": result.spec_name,
+                "spec_id": result.spec.spec_id,
+                "model_used": selected_model,
+                "timeout_s": int(_WIZARD_OLLAMA_TIMEOUT_S),
+                "requirement_count": len(result.spec.requirements),
+                "ambiguity_count": len(ambiguities),
+                "ambiguities": ambiguities,
+                "requirements": [
+                    {
+                        "requirement_id": r.requirement_id,
+                        "title": r.title,
+                        "original_text": r.source_span.excerpt,
+                        "status": r.status.value,
+                    }
+                    for r in result.spec.requirements
+                ],
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _logger.exception("Unexpected error serializing wizard_analyze_requirements response")
+            raise HTTPException(status_code=500, detail=_WIZARD_UNEXPECTED_MSG) from exc
+
+    @app.get("/api/wizard/requirements/{spec_name}/ambiguities")
+    def wizard_get_ambiguities(spec_name: str) -> dict[str, Any]:
+        root = _require_project()
+        clean_name = _validate_safe_artifact_name(spec_name, "spec_name")
+        try:
+            raw_ambs = req_svc.list_open_ambiguities(root, spec_name=clean_name)
+            ambiguities = [
+                {"clarification_id": f"CLR-{idx:03d}", **item}
+                for idx, item in enumerate(raw_ambs, start=1)
+            ]
+        except ServiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _logger.exception("Unexpected error in wizard_get_ambiguities")
+            raise HTTPException(status_code=500, detail=_WIZARD_UNEXPECTED_MSG) from exc
+        return {
+            "spec_name": clean_name,
+            "ambiguity_count": len(ambiguities),
+            "ambiguities": ambiguities,
+        }
+
+    @app.post("/api/wizard/requirements/{spec_name}/clarify")
+    def wizard_clarify_requirements(
+        spec_name: str,
+        payload: WizardClarifyPayload,
+    ) -> dict[str, Any]:
+        root = _require_project()
+        clean_name = _validate_safe_artifact_name(spec_name, "spec_name")
+
+        # Never silently drop a typed answer or allow an unticked/missing target_field
+        for item in payload.answers:
+            if item.answer.strip() and not item.resolved:
+                raise HTTPException(
+                    status_code=400,
+                    detail="You typed an answer without ticking 'I've answered this'. Tick the box or clear the answer before saving.",
+                )
+            if item.resolved and not item.answer.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="A ticked question is missing its answer. Please type an answer or untick it.",
+                )
+            if item.resolved and not item.target_field:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please choose which part of the rule your answer is about.",
+                )
+
+        selected = [item for item in payload.answers if item.resolved and item.answer.strip()]
+        if not selected:
+            raise HTTPException(
+                status_code=400,
+                detail="Please fill in an answer, choose which part it is about, and tick 'I've answered this'.",
+            )
+
+        try:
+            current_spec = req_svc.load_spec(root, clean_name)
+        except ServiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        used_ids, next_num = _next_clarification_state(current_spec)
+        resolved_items: list[dict[str, Any]] = []
+        for item in selected:
+            while f"CLR-{next_num:03d}" in used_ids:
+                next_num += 1
+            cid = f"CLR-{next_num:03d}"
+            used_ids.add(cid)
+            next_num += 1
+            entry = item.model_dump()
+            entry["clarification_id"] = cid
+            resolved_items.append(entry)
+
+        out_name = _auto_artifact_name(f"{clean_name}_c")
+        try:
+            res = req_svc.apply_clarification_dicts(
+                root,
+                resolved_items,
+                spec_name=clean_name,
+                output_spec_name=out_name,
+                overwrite=False,
+            )
+            rem_used, rem_next = _next_clarification_state(res.spec)
+            remaining: list[dict[str, Any]] = []
+            for item in req_svc.list_open_ambiguities(root, spec_name=res.spec_name):
+                while f"CLR-{rem_next:03d}" in rem_used:
+                    rem_next += 1
+                remaining.append({"clarification_id": f"CLR-{rem_next:03d}", **item})
+                rem_next += 1
+        except ServiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _logger.exception("Unexpected error in wizard_clarify_requirements")
+            raise HTTPException(status_code=500, detail=_WIZARD_UNEXPECTED_MSG) from exc
+        return {
+            "spec_name": res.spec_name,
+            "source_spec_name": clean_name,
+            "ambiguity_count": len(remaining),
+            "ambiguities": remaining,
+        }
+
+    @app.get("/api/wizard/checks/template/{spec_name}")
+    def wizard_checks_template(spec_name: str) -> dict[str, Any]:
+        root = _require_project()
+        clean_name = _validate_safe_artifact_name(spec_name, "spec_name")
+        try:
+            return checks_svc.build_template_payload(root, spec_name=clean_name)
+        except ServiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _logger.exception("Unexpected error in wizard_checks_template")
+            raise HTTPException(status_code=500, detail=_WIZARD_UNEXPECTED_MSG) from exc
 
     @app.get("/api/reports")
     def list_reports_endpoint() -> dict[str, Any]:
@@ -1041,6 +1368,25 @@ def _serialize_assertion(a: Any) -> dict[str, Any]:
             else None
         ),
     }
+
+
+def _next_clarification_state(spec: Any) -> tuple[set[str], int]:
+    used: set[str] = set()
+    max_num = 0
+    for rec in getattr(spec, "clarifications_applied", ()) or ():
+        cid = str(getattr(rec, "clarification_id", "")).strip()
+        if cid:
+            used.add(cid)
+            m = re.fullmatch(r"CLR-(\d+)", cid)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+    return used, max_num + 1
+
+
+def _auto_artifact_name(prefix: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    suffix = secrets.token_hex(2)
+    return f"{prefix}_{stamp}_{suffix}"
 
 
 def _summarize_run_verdicts(rec: Any) -> dict[str, Any]:
@@ -1166,7 +1512,8 @@ def _serialize_run_detail(
         **verdict_summary,
         "status": rec.status.value,
         "verdict_authority": "M4 Independent Verification Oracle",
-        "overall_verdict": report.overall_verdict.value if report is not None else "none",
+        "is_finished": report is not None,
+        "overall_verdict": report.overall_verdict.value if report is not None else "unfinished",
         "report_id": report.report_id if report is not None else None,
         "model_approval_verified": bool(rec.model_approval_verified),
         "assertion_meta_ref": rec.assertion_meta_ref,

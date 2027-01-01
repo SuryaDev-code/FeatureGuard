@@ -212,16 +212,14 @@ class StatelessChecksService:
         spec = self._reqs.load_spec(handle.root_path, spec_name)
         return handle.root_path, spec
 
-    def export_template(
+    def build_template_payload(
         self,
         project_root: str | Path,
         *,
         spec_name: str,
-        output_path: str | Path,
     ) -> dict[str, Any]:
-        """Export a deterministic, human-fillable stateless check template JSON."""
-        root, spec = self._load_spec(Path(project_root), spec_name)
-        target = self._safe_output_path(root, output_path)
+        """Build a deterministic, human-fillable stateless check template payload without writing to disk."""
+        _, spec = self._load_spec(Path(project_root), spec_name)
 
         entries: list[dict[str, Any]] = []
         for req in spec.requirements:
@@ -322,6 +320,19 @@ class StatelessChecksService:
             "normalized_text_sha256": spec.normalized_text_sha256,
             "checks": entries,
         }
+        return template
+
+    def export_template(
+        self,
+        project_root: str | Path,
+        *,
+        spec_name: str,
+        output_path: str | Path,
+    ) -> dict[str, Any]:
+        """Export a deterministic, human-fillable stateless check template JSON."""
+        root, _ = self._load_spec(Path(project_root), spec_name)
+        target = self._safe_output_path(root, output_path)
+        template = self.build_template_payload(root, spec_name=spec_name)
         try:
             write_atomic_json_file(target, template, overwrite=False)
         except ProjectError as exc:

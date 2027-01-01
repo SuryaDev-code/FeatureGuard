@@ -44,6 +44,7 @@
           <div class="nav-sublist">
             <button class="nav-item" type="button" data-page="projects">Projects</button>
             <button class="nav-item" type="button" data-page="requirements">Requirements</button>
+            <button class="nav-item" type="button" data-page="run-saved">Run saved check</button>
             <button class="nav-item" type="button" data-page="code-intel">Code Intelligence</button>
             <button class="nav-item" type="button" data-page="coverage">Coverage</button>
             <button class="nav-item" type="button" data-page="reports">Reports</button>
@@ -247,12 +248,82 @@
         </div>
 
         <div id="ver-workspace" class="hidden">
+          <div class="wizard-stepper" aria-label="New check steps">
+            <div id="wiz-pill-1" class="wizard-step-pill active"><span class="step-num">1</span><span>Write rules</span></div>
+            <div id="wiz-pill-2" class="wizard-step-pill"><span class="step-num">2</span><span>Answer unclear points</span></div>
+            <div id="wiz-pill-3" class="wizard-step-pill"><span class="step-num">3</span><span>Fill in requests</span></div>
+          </div>
+
+          <div id="wiz-step-1" class="card">
+            <h2>Step 1 — Write your rules</h2>
+            <p class="helper">Write one rule per line in plain English. SpecTrace will read them using your local AI (Ollama).</p>
+            <div id="wiz-ollama-status" class="rule-plain-note hidden"></div>
+            <form id="wiz-rules-form" class="form">
+              <label for="wiz-rules-text">Your rules</label>
+              <textarea id="wiz-rules-text" rows="6" placeholder="GET /student returns 200.&#10;GET /warden without a warden login is refused with 403." required></textarea>
+              <details class="wizard-extra">
+                <summary>AI model settings (optional)</summary>
+                <div style="margin-top:10px; max-width:360px;">
+                  <label for="wiz-model-select">Installed local model</label>
+                  <select id="wiz-model-select"><option value="">Checking Ollama…</option></select>
+                  <div class="helper" style="margin-top:6px;">Timeout: 300 seconds (for smaller local models).</div>
+                </div>
+              </details>
+              <div class="wizard-actions">
+                <button id="wiz-analyze-btn" class="btn primary" type="submit">Read my rules</button>
+              </div>
+            </form>
+            <div id="wiz-analyzing" class="empty-inline hidden">Reading your rules with your local AI (Ollama). This can take a minute on smaller models…</div>
+          </div>
+
+          <div id="wiz-step-2" class="card hidden">
+            <h2>Step 2 — Answer unclear points</h2>
+            <p class="helper">A few rules need a quick answer before continuing. Only items you fill in and tick will be saved.</p>
+            <div id="wiz-amb-list" class="stack"></div>
+            <div class="wizard-actions">
+              <button id="wiz-back-to-1" class="btn secondary" type="button">Start over</button>
+              <button id="wiz-save-clarify-btn" class="btn primary" type="button">Save answers</button>
+            </div>
+          </div>
+
+          <div id="wiz-step-3" class="card hidden">
+            <h2>Step 3 — Fill in each request</h2>
+            <p class="helper">Tell SpecTrace which request to send for each rule and what status code it should return. No app is called yet.</p>
+            <div id="wiz-checks-list" class="stack"></div>
+            <div class="wizard-actions">
+              <button id="wiz-restart-btn" class="btn secondary" type="button">Start over</button>
+              <button id="wiz-summary-btn" class="btn primary" type="button">Review summary</button>
+            </div>
+          </div>
+
+          <div id="wiz-summary-card" class="card hidden">
+            <h2>Summary of your requests</h2>
+            <div id="wiz-summary-list" class="stack"></div>
+            <div class="advisory-banner" style="margin-top:16px; margin-bottom:0;">
+              <strong>Next: approval is coming soon.</strong>
+              Nothing has been approved or sent to your app yet.
+            </div>
+            <div class="wizard-actions">
+              <button id="wiz-edit-step-3" class="btn secondary" type="button">Edit requests</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-run-saved" class="page">
+        <div id="rs-no-project" class="empty-card">
+          <h2>Open a project first</h2>
+          <p>Choose or create a project in <strong>Advanced → Projects</strong> before running a saved check.</p>
+          <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
+        </div>
+
+        <div id="rs-workspace" class="hidden">
           <div class="advisory-banner">
-            Runs your saved, approved check against the app configured in this project. Arbitrary URLs cannot be submitted from here, and your app is never launched automatically.
+            Runs an already-approved check saved in this project. Arbitrary URLs cannot be submitted from here, and your app is never launched automatically.
           </div>
 
           <div class="card">
-            <h2>Check settings</h2>
+            <h2>Run saved check</h2>
             <form id="ver-form" class="form">
               <div class="two-col">
                 <div>

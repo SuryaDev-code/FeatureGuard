@@ -51,6 +51,13 @@
   }
 
   function summarizeRunBanner(run) {
+    if (run.is_finished === false || String(run.overall_verdict || "").toLowerCase() === "unfinished") {
+      return {
+        tone: "info",
+        title: "Not finished",
+        desc: "This check did not finish, so no result was recorded."
+      };
+    }
     const c = run.verdict_counts || {};
     const verdict = String(run.overall_verdict || "").toLowerCase();
     const total = Number(run.requirement_count ?? (run.requirements ? run.requirements.length : 0));
@@ -251,7 +258,10 @@
     const res = await fetch(url, { ...opts, method, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.detail || data.error || `Request failed (${res.status})`);
+      const fallback = res.status >= 500
+        ? "Something unexpected went wrong. Please try again."
+        : `Request failed (${res.status})`;
+      throw new Error(data.detail || data.error || fallback);
     }
     return data;
   }
@@ -276,13 +286,14 @@
       overview: "Home",
       projects: "Projects",
       requirements: "Requirements",
+      "run-saved": "Run saved check",
       "code-intel": "Code Intelligence (Advisory)",
       verification: "New check",
       results: "Past results",
       coverage: "Coverage & Traceability (M18 / M19)",
       reports: "Reports & Evidence"
     };
-    const advancedPages = new Set(["projects", "requirements", "code-intel", "coverage", "reports"]);
+    const advancedPages = new Set(["projects", "requirements", "run-saved", "code-intel", "coverage", "reports"]);
     if (advancedPages.has(page)) {
       const adv = $("nav-advanced");
       if (adv) adv.open = true;
@@ -293,7 +304,8 @@
     if (page === "overview") loadOverview();
     if (page === "requirements") loadRequirementsList();
     if (page === "code-intel") loadCodeIntelSources();
-    if (page === "verification") loadVerificationOptions();
+    if (page === "verification") loadWizardStart();
+    if (page === "run-saved") loadVerificationOptions();
     if (page === "results") loadRunsList();
     if (page === "coverage") loadCoverageSelectors();
     if (page === "reports") loadReportsPage();
@@ -837,12 +849,12 @@
 
   async function loadVerificationOptions() {
     if (!projectSelected) {
-      $("ver-no-project").classList.remove("hidden");
-      $("ver-workspace").classList.add("hidden");
+      $("rs-no-project").classList.remove("hidden");
+      $("rs-workspace").classList.add("hidden");
       return;
     }
-    $("ver-no-project").classList.add("hidden");
-    $("ver-workspace").classList.remove("hidden");
+    $("rs-no-project").classList.add("hidden");
+    $("rs-workspace").classList.remove("hidden");
     try {
       const opts = await api("/api/verification/options");
       verificationOptions = opts;
@@ -889,9 +901,10 @@
         opt.textContent = `${r.run_id} — ${banner.title}`;
         sel.appendChild(opt);
       }
+      const firstFinished = data.runs.find((r) => r.is_finished !== false && r.overall_verdict !== "unfinished");
       const target = selectRunId && data.runs.some((r) => r.run_id === selectRunId)
         ? selectRunId
-        : data.runs[0].run_id;
+        : (firstFinished ? firstFinished.run_id : data.runs[0].run_id);
       sel.value = target;
       await loadRunDetail(target);
     } catch (err) {
@@ -918,8 +931,12 @@
 
       const plainContainer = $("res-requirements");
       plainContainer.innerHTML = "";
-      for (const r of run.requirements) {
-        plainContainer.appendChild(renderPlainRuleCard(r));
+      if (run.is_finished === false || run.overall_verdict === "unfinished") {
+        // Never show a verdict card for an unfinished run
+      } else {
+        for (const r of run.requirements) {
+          plainContainer.appendChild(renderPlainRuleCard(r));
+        }
       }
 
       // Technical details (collapsed by default)
@@ -1265,6 +1282,421 @@
       $("ver-loading").classList.add("hidden");
     }
   });
+
+  // Guided 3-step New check wizard (M29 step 2b part 1)
+  let wizardState = {
+    specName: null,
+    ambiguities: [],
+    template: null
+  };
+
+  function setWizardStep(step) {
+    ["wiz-step-1", "wiz-step-2", "wiz-step-3", "wiz-summary-card"].forEach((id) => {
+      $(id).classList.add("hidden");
+    });
+    if (step === 1) $("wiz-step-1").classList.remove("hidden");
+    if (step === 2) $("wiz-step-2").classList.remove("hidden");
+    if (step === 3) $("wiz-step-3").classList.remove("hidden");
+    if (step === 4) $("wiz-summary-card").classList.remove("hidden");
+
+    const visualStep = step === 4 ? 3 : step;
+    [1, 2, 3].forEach((n) => {
+      const pill = $(`wiz-pill-${n}`);
+      pill.classList.remove("active", "done");
+      if (n < visualStep) pill.classList.add("done");
+      else if (n === visualStep) pill.classList.add("active");
+    });
+  }
+
+  async function loadWizardStart() {
+    if (!projectSelected) {
+      $("ver-no-project").classList.remove("hidden");
+      $("ver-workspace").classList.add("hidden");
+      return;
+    }
+    $("ver-no-project").classList.add("hidden");
+    $("ver-workspace").classList.remove("hidden");
+    if (!wizardState.specName) {
+      setWizardStep(1);
+    }
+    try {
+      const info = await api("/api/wizard/models");
+      const sel = $("wiz-model-select");
+      const statusBox = $("wiz-ollama-status");
+      sel.innerHTML = "";
+      if (!info.available || !info.models.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No model available";
+        sel.appendChild(opt);
+        statusBox.textContent = info.error || "Your local AI (Ollama) is not running.";
+        statusBox.classList.remove("hidden");
+        $("wiz-analyze-btn").disabled = true;
+      } else {
+        for (const m of info.models) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          sel.appendChild(opt);
+        }
+        sel.value = info.default_model || info.models[0];
+        statusBox.classList.add("hidden");
+        $("wiz-analyze-btn").disabled = false;
+      }
+    } catch {
+      $("wiz-ollama-status").textContent = "Your local AI (Ollama) is not running. Start Ollama and try again.";
+      $("wiz-ollama-status").classList.remove("hidden");
+      $("wiz-analyze-btn").disabled = true;
+    }
+  }
+
+  function renderWizardAmbiguities(items) {
+    wizardState.ambiguities = items;
+    const list = $("wiz-amb-list");
+    list.innerHTML = "";
+    items.forEach((amb, idx) => {
+      const card = document.createElement("div");
+      card.className = "wizard-summary-item";
+      card.dataset.ambIndex = String(idx);
+      card.innerHTML = `
+        <div style="font-weight:600; margin-bottom:6px;">${escapeHtml(amb.requirement_id)}: ${escapeHtml(amb.question_for_user || amb.message || "Please clarify this rule.")}</div>
+        <div class="two-col" style="margin-top:8px;">
+          <div>
+            <label for="wiz-amb-ans-${idx}">Your answer</label>
+            <input id="wiz-amb-ans-${idx}" type="text" placeholder="Type your answer" />
+          </div>
+          <div>
+            <label for="wiz-amb-field-${idx}">Which part is this about?</label>
+            <select id="wiz-amb-field-${idx}">
+              <option value="">Choose...</option>
+              <option value="expected_outcomes">Expected result</option>
+              <option value="preconditions">What must happen first</option>
+              <option value="constraints">Condition or limit</option>
+              <option value="action">Action</option>
+              <option value="actor">Who does it</option>
+            </select>
+            <div class="helper" style="margin-top:4px; margin-bottom:0; font-size:0.8rem;">Example: choose “Expected result” for what status comes back, or “What must happen first” for login or setup.</div>
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-top:10px;">
+          <label class="checkbox-row">
+            <input id="wiz-amb-resolved-${idx}" type="checkbox" />
+            <span>I've answered this</span>
+          </label>
+          <button id="wiz-amb-complete-${idx}" class="btn secondary" type="button" style="font-size:0.84rem; padding:6px 12px;">Nothing to add - the rule is complete as written</button>
+        </div>
+      `;
+      list.appendChild(card);
+
+      $(`wiz-amb-complete-${idx}`).addEventListener("click", () => {
+        $(`wiz-amb-ans-${idx}`).value = "No other conditions apply";
+        $(`wiz-amb-field-${idx}`).value = "preconditions";
+        $(`wiz-amb-resolved-${idx}`).checked = true;
+      });
+    });
+  }
+
+  async function loadWizardChecksTemplate(specName) {
+    const tpl = await api(`/api/wizard/checks/template/${encodeURIComponent(specName)}`);
+    wizardState.template = tpl;
+    const list = $("wiz-checks-list");
+    list.innerHTML = "";
+    tpl.checks.forEach((entry, idx) => {
+      const card = document.createElement("div");
+      card.className = "wizard-summary-item";
+      card.dataset.checkIndex = String(idx);
+      if (!entry.checkable) {
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; gap:10px; align-items:flex-start;">
+            <strong>${escapeHtml(entry.requirement_text)}</strong>
+            <span class="badge warn">Cannot check yet</span>
+          </div>
+          <div class="helper" style="margin-top:8px; margin-bottom:0;">${escapeHtml(entry.not_checkable_reason || "This rule is not ready to check.")}</div>
+        `;
+        list.appendChild(card);
+        return;
+      }
+      const hintHtml = entry.suggested_status
+        ? `<div class="wizard-hint">Hint: rule mentions ${escapeHtml(entry.suggested_status)}</div>`
+        : "";
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; gap:10px; align-items:flex-start; margin-bottom:10px;">
+          <strong>${escapeHtml(entry.requirement_text)}</strong>
+          <select id="wiz-chk-decision-${idx}" style="width:auto; min-width:160px;">
+            <option value="check">Check this rule</option>
+            <option value="skip">Skip this rule</option>
+          </select>
+        </div>
+        <div id="wiz-chk-fields-${idx}">
+          <div class="wizard-req-grid">
+            <div>
+              <label for="wiz-chk-method-${idx}">Method</label>
+              <select id="wiz-chk-method-${idx}">
+                <option value="">Choose...</option>
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+            </div>
+            <div>
+              <label for="wiz-chk-path-${idx}">Path</label>
+              <input id="wiz-chk-path-${idx}" type="text" placeholder="/student" />
+            </div>
+            <div>
+              <label for="wiz-chk-status-${idx}">Expected status</label>
+              <select id="wiz-chk-status-${idx}">
+                <option value="">Choose…</option>
+                <option value="200">200 — Allow it</option>
+                <option value="302">302 — Redirect</option>
+                <option value="401">401 — Refuse (not logged in)</option>
+                <option value="403">403 — Refuse (not allowed)</option>
+                <option value="404">404 — Not found</option>
+                <option value="other">Other code</option>
+              </select>
+              <input id="wiz-chk-status-other-${idx}" type="number" min="100" max="599" placeholder="e.g. 201" class="hidden" style="margin-top:6px;" />
+              ${hintHtml}
+            </div>
+          </div>
+          <details class="wizard-extra">
+            <summary>More options (query, headers, body)</summary>
+            <div class="form" style="margin-top:10px;">
+              <div>
+                <label for="wiz-chk-query-${idx}">Query text (optional, e.g. action=REJECTED)</label>
+                <input id="wiz-chk-query-${idx}" type="text" placeholder="key=value" />
+              </div>
+              <div>
+                <label for="wiz-chk-headers-${idx}">Headers (optional, Name: Value per line)</label>
+                <textarea id="wiz-chk-headers-${idx}" rows="2" placeholder="Accept: application/json"></textarea>
+              </div>
+              <div>
+                <label for="wiz-chk-body-${idx}">Request body (optional)</label>
+                <textarea id="wiz-chk-body-${idx}" rows="2" placeholder="Leave blank for none"></textarea>
+              </div>
+            </div>
+          </details>
+        </div>
+      `;
+      list.appendChild(card);
+
+      const decSel = $(`wiz-chk-decision-${idx}`);
+      decSel.addEventListener("change", () => {
+        $(`wiz-chk-fields-${idx}`).classList.toggle("hidden", decSel.value === "skip");
+      });
+      const stSel = $(`wiz-chk-status-${idx}`);
+      stSel.addEventListener("change", () => {
+        $(`wiz-chk-status-other-${idx}`).classList.toggle("hidden", stSel.value !== "other");
+      });
+    });
+    setWizardStep(3);
+  }
+
+  function parseWizardQuery(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return { ok: true, value: {} };
+    const out = {};
+    const parts = trimmed.split(/[&\r\n]+/).map((s) => s.trim()).filter(Boolean);
+    for (const part of parts) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) {
+        return { ok: false, error: `Query line "${part}" must look like key=value.` };
+      }
+      const key = part.slice(0, eq).trim();
+      const val = part.slice(eq + 1).trim();
+      if (!key) {
+        return { ok: false, error: `Query line "${part}" is missing a key.` };
+      }
+      out[key] = val;
+    }
+    return { ok: true, value: out };
+  }
+
+  function parseWizardHeaders(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return { ok: true, value: {} };
+    const out = {};
+    const lines = trimmed.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    for (const line of lines) {
+      const col = line.indexOf(":");
+      if (col <= 0) {
+        return { ok: false, error: `Header line "${line}" must look like Name: Value.` };
+      }
+      const key = line.slice(0, col).trim();
+      const val = line.slice(col + 1).trim();
+      if (!key) {
+        return { ok: false, error: `Header line "${line}" is missing a header name.` };
+      }
+      out[key] = val;
+    }
+    return { ok: true, value: out };
+  }
+
+  function renderWizardSummary() {
+    const tpl = wizardState.template;
+    if (!tpl) return;
+    const summaryList = $("wiz-summary-list");
+    summaryList.innerHTML = "";
+    const problems = [];
+
+    tpl.checks.forEach((entry, idx) => {
+      if (!entry.checkable) return;
+      const decision = $(`wiz-chk-decision-${idx}`).value;
+      const item = document.createElement("div");
+      item.className = "wizard-summary-item";
+      if (decision === "skip") {
+        item.innerHTML = `<strong>${escapeHtml(entry.requirement_text)}</strong><div class="helper" style="margin:6px 0 0;">Skipped</div>`;
+      } else {
+        const ruleLabel = entry.requirement_id || `Rule ${idx + 1}`;
+        const method = $(`wiz-chk-method-${idx}`).value;
+        const path = $(`wiz-chk-path-${idx}`).value.trim();
+        const stVal = $(`wiz-chk-status-${idx}`).value;
+        const finalStatus = stVal === "other" ? $(`wiz-chk-status-other-${idx}`).value.trim() : stVal;
+        const rawQuery = $(`wiz-chk-query-${idx}`).value;
+        const rawHeaders = $(`wiz-chk-headers-${idx}`).value;
+        const rawBody = $(`wiz-chk-body-${idx}`).value.trim();
+
+        const missing = [];
+        if (!method) missing.push("method");
+        if (!path) missing.push("path");
+        else if (!path.startsWith("/")) missing.push("path starting with '/'");
+        if (!finalStatus || Number.isNaN(Number(finalStatus)) || Number(finalStatus) < 100 || Number(finalStatus) > 599) {
+          missing.push("expected status (100–599)");
+        }
+        if (missing.length) {
+          problems.push(`${ruleLabel} is missing: ${missing.join(", ")}.`);
+        }
+
+        const qParsed = parseWizardQuery(rawQuery);
+        if (!qParsed.ok) problems.push(`${ruleLabel}: ${qParsed.error}`);
+        const hParsed = parseWizardHeaders(rawHeaders);
+        if (!hParsed.ok) problems.push(`${ruleLabel}: ${hParsed.error}`);
+
+        const queryText = qParsed.ok && Object.keys(qParsed.value).length
+          ? Object.entries(qParsed.value).map(([k, v]) => `${k}=${v}`).join(", ")
+          : "none";
+        const headersText = hParsed.ok && Object.keys(hParsed.value).length
+          ? Object.entries(hParsed.value).map(([k, v]) => `${k}: ${v}`).join(", ")
+          : "none";
+        const bodyText = rawBody || "none";
+        const expLabel = finalStatus ? describeStatusCode(Number(finalStatus), { expected: true }) : "none";
+
+        item.innerHTML = `
+          <strong>${escapeHtml(entry.requirement_text)}</strong>
+          <div class="rule-facts" style="margin-top:10px;">
+            <div class="rule-fact"><div class="rule-fact-label">Method</div><div class="rule-fact-value">${escapeHtml(method || "none")}</div></div>
+            <div class="rule-fact"><div class="rule-fact-label">Path</div><div class="rule-fact-value"><code>${escapeHtml(path || "none")}</code></div></div>
+            <div class="rule-fact"><div class="rule-fact-label">Expected status</div><div class="rule-fact-value">${escapeHtml(expLabel)}</div></div>
+            <div class="rule-fact"><div class="rule-fact-label">Query</div><div class="rule-fact-value">${escapeHtml(queryText)}</div></div>
+            <div class="rule-fact"><div class="rule-fact-label">Headers</div><div class="rule-fact-value">${escapeHtml(headersText)}</div></div>
+            <div class="rule-fact"><div class="rule-fact-label">Body</div><div class="rule-fact-value">${escapeHtml(bodyText)}</div></div>
+          </div>
+        `;
+      }
+      summaryList.appendChild(item);
+    });
+
+    if (problems.length) {
+      showAlert(problems.join(" "));
+      return;
+    }
+    clearAlert();
+    setWizardStep(4);
+  }
+
+  $("wiz-rules-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    const rulesText = $("wiz-rules-text").value.trim();
+    if (!rulesText) {
+      showAlert("Write at least one rule before continuing.");
+      return;
+    }
+    $("wiz-analyzing").classList.remove("hidden");
+    $("wiz-analyze-btn").disabled = true;
+    try {
+      const res = await api("/api/wizard/requirements/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          rules_text: rulesText,
+          model: $("wiz-model-select").value || null
+        })
+      });
+      wizardState.specName = res.spec_name;
+      if (res.ambiguity_count > 0) {
+        renderWizardAmbiguities(res.ambiguities);
+        setWizardStep(2);
+      } else {
+        await loadWizardChecksTemplate(res.spec_name);
+      }
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      $("wiz-analyzing").classList.add("hidden");
+      $("wiz-analyze-btn").disabled = false;
+    }
+  });
+
+  $("wiz-save-clarify-btn").addEventListener("click", async () => {
+    clearAlert();
+    const answers = wizardState.ambiguities.map((amb, idx) => ({
+      clarification_id: amb.clarification_id,
+      requirement_id: amb.requirement_id,
+      question: amb.question_for_user || amb.message || "",
+      answer: $(`wiz-amb-ans-${idx}`).value.trim(),
+      target_field: $(`wiz-amb-field-${idx}`).value,
+      resolved: $(`wiz-amb-resolved-${idx}`).checked
+    }));
+
+    const issues = [];
+    answers.forEach((a, idx) => {
+      const label = a.requirement_id || `Question ${idx + 1}`;
+      if (a.answer && !a.resolved) {
+        issues.push(`${label}: you typed an answer but did not tick "I've answered this".`);
+      } else if (a.resolved && !a.answer) {
+        issues.push(`${label}: ticked without an answer.`);
+      } else if (a.resolved && !a.target_field) {
+        issues.push(`${label}: please choose which part this is about.`);
+      }
+    });
+    if (issues.length) {
+      showAlert(issues.join(" "));
+      return;
+    }
+    if (!answers.some((a) => a.resolved)) {
+      showAlert("Answer at least one question and tick \"I've answered this\" before saving.");
+      return;
+    }
+
+    try {
+      const res = await api(`/api/wizard/requirements/${encodeURIComponent(wizardState.specName)}/clarify`, {
+        method: "POST",
+        body: JSON.stringify({ answers })
+      });
+      wizardState.specName = res.spec_name;
+      if (res.ambiguity_count > 0) {
+        renderWizardAmbiguities(res.ambiguities);
+        showAlert("Saved your answers. Please answer the remaining unclear points.", "success");
+      } else {
+        await loadWizardChecksTemplate(res.spec_name);
+      }
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  $("wiz-back-to-1").addEventListener("click", () => {
+    wizardState = { specName: null, ambiguities: [], template: null };
+    clearAlert();
+    setWizardStep(1);
+  });
+  $("wiz-restart-btn").addEventListener("click", () => {
+    wizardState = { specName: null, ambiguities: [], template: null };
+    clearAlert();
+    setWizardStep(1);
+  });
+  $("wiz-summary-btn").addEventListener("click", renderWizardSummary);
+  $("wiz-edit-step-3").addEventListener("click", () => setWizardStep(3));
 
   loadHealth();
   loadOverview();
