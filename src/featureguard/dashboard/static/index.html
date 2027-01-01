@@ -3,42 +3,65 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SpecTrace — Local Verification Dashboard</title>
+  <title>SpecTrace</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">ST</div>
+        <div class="brand-mark" aria-hidden="true">ST</div>
         <div>
           <div class="brand-name">SpecTrace</div>
-          <div class="brand-sub">Independent Verification</div>
+          <div class="brand-sub">App rule checker</div>
         </div>
       </div>
 
-      <nav class="nav" aria-label="Dashboard sections">
-        <button class="nav-item active" data-page="overview">Overview</button>
-        <button class="nav-item" data-page="projects">Projects</button>
-        <button class="nav-item" data-page="requirements">Requirements</button>
-        <button class="nav-item" data-page="code-intel">Code Intelligence</button>
-        <button class="nav-item" data-page="verification">Verification (M2)</button>
-        <button class="nav-item" data-page="results">Results (M4)</button>
-        <button class="nav-item" data-page="coverage">Coverage (M18/M19)</button>
-        <button class="nav-item" data-page="reports">Reports</button>
+      <nav class="nav" aria-label="Main navigation">
+        <button class="nav-item active" type="button" data-page="overview">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+          </svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" type="button" data-page="verification">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M10 8l6 4-6 4V8z" />
+          </svg>
+          <span>New check</span>
+        </button>
+        <button class="nav-item" type="button" data-page="results">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span>Past results</span>
+        </button>
+
+        <details class="nav-advanced" id="nav-advanced">
+          <summary>Advanced</summary>
+          <div class="nav-sublist">
+            <button class="nav-item" type="button" data-page="projects">Projects</button>
+            <button class="nav-item" type="button" data-page="requirements">Requirements</button>
+            <button class="nav-item" type="button" data-page="code-intel">Code Intelligence</button>
+            <button class="nav-item" type="button" data-page="coverage">Coverage</button>
+            <button class="nav-item" type="button" data-page="reports">Reports</button>
+          </div>
+        </details>
       </nav>
 
       <div class="sidebar-footer">
         <div id="health-status" class="health-chip">Connecting…</div>
-        <div class="meta-note">Loopback only • M4 sole verdict authority</div>
+        <div class="meta-note">Runs locally on your computer</div>
       </div>
     </aside>
 
     <main class="main">
       <header class="topbar">
         <div>
-          <h1 id="page-title">Overview</h1>
-          <p id="active-project-label" class="subtitle">No project workspace selected</p>
+          <h1 id="page-title">Home</h1>
+          <p id="active-project-label" class="subtitle">No project open yet</p>
         </div>
         <div class="topbar-actions">
           <button id="refresh-btn" class="btn secondary" type="button">Refresh</button>
@@ -48,53 +71,30 @@
       <div id="alert-box" class="alert hidden" role="alert"></div>
 
       <section id="page-overview" class="page active">
+        <div class="home-hero">
+          <div class="home-hero-copy">
+            <h2>Check whether your app follows your rules</h2>
+            <p>SpecTrace checks your running web app against the plain-English rules you wrote and shows what worked, what failed, and what couldn't be checked.</p>
+          </div>
+          <button class="btn primary btn-hero" type="button" data-goto="verification">Start a new check</button>
+        </div>
+
         <div id="overview-empty" class="empty-card">
-          <h2>Welcome to SpecTrace</h2>
-          <p>Open an existing project workspace or create a new one from the <strong>Projects</strong> page to view requirements and verification history.</p>
-          <button class="btn primary" type="button" data-goto="projects">Open or Create Project</button>
+          <h2>Open a project to see your results</h2>
+          <p>Choose an existing project folder or start a new one from <strong>Advanced → Projects</strong>.</p>
+          <button class="btn secondary" type="button" data-goto="projects">Open or create project</button>
         </div>
 
         <div id="overview-content" class="hidden">
-          <div class="kpi-grid">
-            <div class="card kpi">
-              <div class="kpi-label">Project</div>
-              <div id="kpi-project-name" class="kpi-value small">—</div>
-            </div>
-            <div class="card kpi">
-              <div class="kpi-label">Requirement Specs</div>
-              <div id="kpi-specs" class="kpi-value">0</div>
-            </div>
-            <div class="card kpi">
-              <div class="kpi-label">Verification Runs</div>
-              <div id="kpi-runs" class="kpi-value">0</div>
-            </div>
-            <div class="card kpi">
-              <div class="kpi-label">Verdict Authority</div>
-              <div class="kpi-value small">M4 Oracle</div>
-            </div>
+          <div class="card-header">
+            <h2>Recent results</h2>
+            <button class="btn secondary" type="button" data-goto="results">View all</button>
           </div>
-
-          <div class="card">
-            <div class="card-header">
-              <h2>Recent Verification Runs</h2>
-              <span class="badge info">Persisted M4 Records</span>
-            </div>
-            <div id="runs-empty" class="empty-inline hidden">No verification runs recorded in this workspace yet.</div>
-            <div class="table-wrap">
-              <table id="runs-table" class="data-table">
-                <thead>
-                  <tr>
-                    <th>Run ID</th>
-                    <th>Spec ID</th>
-                    <th>Workflow Status</th>
-                    <th>M4 Verdict</th>
-                    <th>M19 Sidecar</th>
-                  </tr>
-                </thead>
-                <tbody id="runs-tbody"></tbody>
-              </table>
-            </div>
+          <div id="runs-empty" class="empty-card hidden">
+            <h2>No checks yet</h2>
+            <p>Start a new check to see your results here.</p>
           </div>
+          <div id="recent-cards" class="recent-grid"></div>
         </div>
       </section>
 
@@ -241,99 +241,109 @@
 
       <section id="page-verification" class="page">
         <div id="ver-no-project" class="empty-card">
-          <h2>No Project Selected</h2>
-          <p>Select or create a workspace in <strong>Projects</strong> before configuring a controlled M2 verification run.</p>
+          <h2>Open a project first</h2>
+          <p>Choose or create a project in <strong>Advanced → Projects</strong> before starting a check.</p>
           <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
         </div>
 
         <div id="ver-workspace" class="hidden">
           <div class="advisory-banner">
-            <strong>Controlled Execution (M2):</strong>
-            Verification runs strictly through <code>VerificationService</code> and the M2 HTTP runner using persisted, human-approved configurations. Arbitrary URLs cannot be submitted from the browser, and candidate apps are never launched automatically.
+            Runs your saved, approved check against the app configured in this project. Arbitrary URLs cannot be submitted from here, and your app is never launched automatically.
           </div>
 
           <div class="card">
-            <h2>Verification Configuration</h2>
+            <h2>Check settings</h2>
             <form id="ver-form" class="form">
               <div class="two-col">
                 <div>
-                  <label for="ver-spec">Specification</label>
+                  <label for="ver-spec">Rules list</label>
                   <select id="ver-spec" required></select>
                 </div>
                 <div>
-                  <label for="ver-model">Model Candidate</label>
+                  <label for="ver-model">Check model</label>
                   <select id="ver-model"></select>
                 </div>
                 <div>
-                  <label for="ver-approval">Approval Record</label>
+                  <label for="ver-approval">Approval record</label>
                   <select id="ver-approval"></select>
                 </div>
                 <div>
-                  <label for="ver-bindings">Action Bindings</label>
+                  <label for="ver-bindings">Requests file</label>
                   <select id="ver-bindings"></select>
                 </div>
                 <div>
-                  <label for="ver-cand-cfg">Candidate Profile (Optional)</label>
-                  <select id="ver-cand-cfg"><option value="">Project default target</option></select>
+                  <label for="ver-cand-cfg">App profile (optional)</label>
+                  <select id="ver-cand-cfg"><option value="">Project default address</option></select>
                 </div>
                 <div>
-                  <label for="ver-run-name">Run ID (Optional)</label>
+                  <label for="ver-run-name">Name for this check (optional)</label>
                   <input id="ver-run-name" type="text" placeholder="e.g. demo_run_01" />
                 </div>
               </div>
 
-              <div class="card" style="background:var(--bg); margin:6px 0;">
-                <div class="kpi-label">Configured Target URL (Read-Only from Workspace / Profile)</div>
+              <div class="card" style="background:var(--surface-2); margin:6px 0; box-shadow:none;">
+                <div class="kpi-label">App address (read-only)</div>
                 <div id="ver-target-display" style="font-family:monospace;">—</div>
               </div>
 
               <label class="checkbox-row">
                 <input id="ver-setup-auth" type="checkbox" />
-                <span>Authorize initial state setup (<code>setup_authorized</code>)</span>
+                <span>Allow setup requests before checking</span>
               </label>
               <label class="checkbox-row">
                 <input id="ver-explicit-confirm" type="checkbox" />
-                <span>I explicitly initiate this controlled M2 verification run against the configured target.</span>
+                <span>I want to run this check against the app address shown above.</span>
               </label>
 
               <div>
-                <button id="ver-run-btn" class="btn primary" type="submit" disabled>Run Controlled Verification (M2)</button>
+                <button id="ver-run-btn" class="btn primary" type="submit" disabled>Run check</button>
               </div>
             </form>
           </div>
 
           <div id="ver-loading" class="empty-card hidden">
-            <p>Executing controlled M2 verification and evaluating M4 verdicts…</p>
+            <p>Running your check…</p>
           </div>
 
           <div id="ver-success" class="card hidden">
-            <h2>Verification Completed</h2>
+            <h2>Check finished</h2>
             <p id="ver-success-msg" class="helper"></p>
-            <button id="ver-view-results-btn" class="btn primary" type="button">Inspect M4 Results</button>
+            <button id="ver-view-results-btn" class="btn primary" type="button">See results</button>
           </div>
         </div>
       </section>
 
       <section id="page-results" class="page">
         <div id="res-no-project" class="empty-card">
-          <h2>No Project Selected</h2>
-          <p>Select a workspace in <strong>Projects</strong> to inspect authoritative M4 verification verdicts.</p>
+          <h2>Open a project first</h2>
+          <p>Choose a project in <strong>Advanced → Projects</strong> to view past results.</p>
           <button class="btn primary" type="button" data-goto="projects">Go to Projects</button>
         </div>
 
         <div id="res-workspace" class="hidden">
           <div class="toolbar">
-            <label for="res-run-select">Run:</label>
+            <label for="res-run-select">Result:</label>
             <select id="res-run-select"></select>
           </div>
-          <div id="res-empty" class="empty-inline hidden">No persisted verification runs found in this workspace.</div>
+          <div id="res-empty" class="empty-card hidden">
+            <h2>No past results yet</h2>
+            <p>Run a check from <strong>New check</strong> to see results here.</p>
+          </div>
           <div id="res-detail" class="hidden">
-            <div class="kpi-grid" id="res-kpis"></div>
+            <div id="res-banner" class="result-banner"></div>
             <div id="res-requirements" class="stack"></div>
-            <div id="res-diagnostics-card" class="card hidden">
-              <h3>Diagnostics</h3>
-              <ul id="res-diagnostics" class="req-list"></ul>
-            </div>
+
+            <details class="tech-details" id="res-tech-details">
+              <summary>Show technical details</summary>
+              <div class="tech-details-body">
+                <div class="kpi-grid" id="res-kpis"></div>
+                <div id="res-tech-rules" class="stack"></div>
+                <div id="res-diagnostics-card" class="card hidden" style="margin-top:14px; box-shadow:none; background:var(--surface);">
+                  <h3>Diagnostics</h3>
+                  <ul id="res-diagnostics" class="req-list"></ul>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -460,9 +470,9 @@
 
       <section id="page-planned" class="page">
         <div class="empty-card">
-          <span class="badge warn">Planned — Next ESC-1.3 Step</span>
+          <span class="badge warn">Coming soon</span>
           <h2 id="planned-title">Coming Soon</h2>
-          <p id="planned-desc">This page will connect directly to existing SpecTrace services in the next review-gated step. No fabricated data is displayed here.</p>
+          <p id="planned-desc">This page is not ready yet.</p>
         </div>
       </section>
     </main>

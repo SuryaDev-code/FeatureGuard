@@ -134,6 +134,7 @@ def handle_desktop(
 
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+        webview.settings["ALLOW_DOWNLOADS"] = True
 
         window = webview.create_window(
             DESKTOP_WINDOW_TITLE,

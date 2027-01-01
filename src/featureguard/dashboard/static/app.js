@@ -25,8 +25,221 @@
     const v = String(val || "").toLowerCase();
     if (["pass", "completed", "implemented", "clear", "ok"].includes(v)) return "ok";
     if (["fail", "invalid", "missing", "error"].includes(v)) return "fail";
-    if (["partially_implemented", "unverified", "insufficient_evidence", "ambiguous"].includes(v)) return "warn";
+    if (["partially_implemented", "unverified", "insufficient_evidence", "blocked_by_spec", "not_evaluable", "ambiguous"].includes(v)) return "warn";
     return "info";
+  }
+
+  function friendlyStatus(verdict) {
+    const v = String(verdict || "").toLowerCase();
+    if (v === "pass") return { label: "Working", tone: "ok" };
+    if (v === "fail") return { label: "Problem found", tone: "fail" };
+    if (v === "insufficient_evidence") return { label: "Couldn't check", tone: "warn" };
+    if (v === "blocked_by_spec") return { label: "Rule unclear", tone: "warn" };
+    if (v === "not_evaluable") return { label: "Not proven yet", tone: "warn" };
+    return { label: "Not checked", tone: "warn" };
+  }
+
+  function summarizeRunCounts(run) {
+    const c = run.verdict_counts || {};
+    const parts = [];
+    if (c.pass) parts.push(`${c.pass} working`);
+    if (c.fail) parts.push(`${c.fail} problem${c.fail === 1 ? "" : "s"}`);
+    if (c.insufficient_evidence) parts.push(`${c.insufficient_evidence} couldn't check`);
+    if (c.blocked_by_spec) parts.push(`${c.blocked_by_spec} unclear`);
+    if (c.not_evaluable) parts.push(`${c.not_evaluable} not proven yet`);
+    return parts.join(" · ") || "No rules recorded";
+  }
+
+  function summarizeRunBanner(run) {
+    const c = run.verdict_counts || {};
+    const verdict = String(run.overall_verdict || "").toLowerCase();
+    const total = Number(run.requirement_count ?? (run.requirements ? run.requirements.length : 0));
+    const allPass = Boolean(run.all_rules_pass) && verdict === "pass" && total > 0;
+    if (allPass) {
+      return {
+        tone: "ok",
+        title: "All rules working",
+        desc: "Every rule passed during this check."
+      };
+    }
+    if (verdict === "fail" || (c.fail || 0) > 0) {
+      return {
+        tone: "fail",
+        title: "Problems found",
+        desc: "At least one rule did not match what the app returned."
+      };
+    }
+    if (verdict === "insufficient_evidence" || (c.insufficient_evidence || 0) > 0) {
+      return {
+        tone: "warn",
+        title: "Couldn't check",
+        desc: "SpecTrace could not get enough responses from your app to finish checking."
+      };
+    }
+    if (verdict === "blocked_by_spec" || (c.blocked_by_spec || 0) > 0) {
+      return {
+        tone: "warn",
+        title: "Rule unclear",
+        desc: "One or more rules need to be clarified before they can be checked."
+      };
+    }
+    return {
+      tone: "warn",
+      title: "Not proven yet",
+      desc: "Some rules were not proven by this check."
+    };
+  }
+
+  function formatFriendlyDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function describeStatusCode(code, { expected = false } = {}) {
+    const n = Number(code);
+    if (!Number.isFinite(n)) return expected ? "—" : "No response received";
+    if (expected) {
+      if (n === 200) return "should allow it (200)";
+      if (n === 302) return "should redirect (302)";
+      if (n === 401 || n === 403) return `should refuse it (${n})`;
+      if (n === 404) return "should be not found (404)";
+      if (n >= 500) return "should have an error";
+      return `should answer with code ${n}`;
+    }
+    if (n === 200) return "The app allowed it (200)";
+    if (n === 302) return "The app redirected (302)";
+    if (n === 401 || n === 403) return `The app refused it (${n})`;
+    if (n === 404) return "Not found (404)";
+    if (n >= 500) return "The app had an error";
+    return `The app answered with code ${n}`;
+  }
+
+  function plainAssertionSummary(a) {
+    const reason = String(a.reason || "");
+    const err = String((a.evidence && a.evidence.error) || "");
+    const status = a.evidence ? a.evidence.status_code : null;
+    const combined = `${reason} ${err}`.toLowerCase();
+
+    let expected = "—";
+    let happened = status !== null && status !== undefined ? describeStatusCode(status) : "No response received";
+    let plainNote = "";
+
+    const matchMatched = reason.match(/Observed HTTP status (\d+) matched expected (\d+)/i);
+    const matchMismatch = reason.match(/Observed HTTP status (\d+), expected (\d+)/i);
+    const matchExpGot = reason.match(/Expected status (\d+), got (\d+)/i);
+    if (matchMatched) {
+      expected = describeStatusCode(matchMatched[2], { expected: true });
+      happened = describeStatusCode(matchMatched[1]);
+    } else if (matchMismatch) {
+      expected = describeStatusCode(matchMismatch[2], { expected: true });
+      happened = describeStatusCode(matchMismatch[1]);
+    } else if (matchExpGot) {
+      expected = describeStatusCode(matchExpGot[1], { expected: true });
+      happened = describeStatusCode(matchExpGot[2]);
+    }
+
+    if (
+      combined.includes("winerror 10061")
+      || combined.includes("connection refused")
+      || combined.includes("actively refused")
+      || combined.includes("failed to establish a new connection")
+    ) {
+      happened = "Could not connect";
+      plainNote = "Your app was not running or could not be reached.";
+    } else if (combined.includes("timed out") || combined.includes("timeout")) {
+      happened = "Timed out";
+      plainNote = "Your app took too long to answer.";
+    } else if (a.redacted_placeholder_observed) {
+      plainNote = "Part of the response was hidden for safety, so it could not be checked.";
+    }
+    return { expected, happened, plainNote };
+  }
+
+  function renderPlainRuleCard(r) {
+    const st = friendlyStatus(r.verdict);
+    const card = document.createElement("div");
+    card.className = `rule-card tone-${st.tone}`;
+    const displayText = (typeof r.original_text === "string" && r.original_text.trim())
+      ? r.original_text.trim()
+      : r.title;
+    const allAssertions = [...(r.setup_assertions || []), ...(r.target_assertions || [])];
+    const showCheckLabel = allAssertions.length > 1;
+
+    let checksHtml = "";
+    if (!allAssertions.length) {
+      checksHtml = `
+        <div class="rule-facts">
+          <div class="rule-fact">
+            <div class="rule-fact-label">Expected</div>
+            <div class="rule-fact-value">Needs more information</div>
+          </div>
+          <div class="rule-fact">
+            <div class="rule-fact-label">What happened</div>
+            <div class="rule-fact-value">Not checked automatically</div>
+          </div>
+        </div>
+      `;
+    } else {
+      checksHtml = `<div class="rule-checks-list">${allAssertions.map((a, idx) => {
+        const aSt = friendlyStatus(a.verdict);
+        const parsed = plainAssertionSummary(a);
+        const noteHtml = parsed.plainNote
+          ? `<div class="rule-plain-note">${escapeHtml(parsed.plainNote)}</div>`
+          : "";
+        return `
+          <div class="rule-check-row tone-${aSt.tone}">
+            ${showCheckLabel ? `
+              <div class="rule-check-head">
+                <span class="rule-check-label">Check ${idx + 1}</span>
+                <span class="badge ${aSt.tone}">${escapeHtml(aSt.label)}</span>
+              </div>
+            ` : ""}
+            <div class="rule-facts">
+              <div class="rule-fact">
+                <div class="rule-fact-label">Expected</div>
+                <div class="rule-fact-value">${escapeHtml(parsed.expected)}</div>
+              </div>
+              <div class="rule-fact">
+                <div class="rule-fact-label">What happened</div>
+                <div class="rule-fact-value">${escapeHtml(parsed.happened)}</div>
+              </div>
+            </div>
+            ${noteHtml}
+          </div>
+        `;
+      }).join("")}</div>`;
+    }
+
+    const extraNotes = [];
+    if (r.verdict === "not_evaluable" && !allAssertions.some((a) => plainAssertionSummary(a).plainNote)) {
+      extraNotes.push("This rule includes a condition that SpecTrace could not check automatically.");
+    } else if (r.verdict === "blocked_by_spec" && !allAssertions.some((a) => plainAssertionSummary(a).plainNote)) {
+      extraNotes.push("This rule is unclear and needs an answer before it can be checked.");
+    }
+    const notesHtml = extraNotes
+      .map((n) => `<div class="rule-plain-note">${escapeHtml(n)}</div>`)
+      .join("");
+    const attestedHtml = (r.attested_conditions && r.attested_conditions.length)
+      ? r.attested_conditions.map((a) => `
+          <div class="attested-box">
+            <strong>Confirmed by ${escapeHtml(a.reviewer_id)}, not checked by SpecTrace</strong>
+            ${a.claim_text ? ` — ${escapeHtml(a.claim_text)}` : ""}
+          </div>
+        `).join("")
+      : "";
+
+    card.innerHTML = `
+      <div class="rule-card-head">
+        <h3 class="rule-card-title">${escapeHtml(displayText)}</h3>
+        <span class="badge ${st.tone}">${escapeHtml(st.label)}</span>
+      </div>
+      ${checksHtml}
+      ${notesHtml}
+      ${attestedHtml}
+    `;
+    return card;
   }
 
   async function api(url, opts = {}) {
@@ -60,15 +273,20 @@
     }
 
     const titles = {
-      overview: "Overview",
+      overview: "Home",
       projects: "Projects",
       requirements: "Requirements",
       "code-intel": "Code Intelligence (Advisory)",
-      verification: "Verification (M2)",
-      results: "Results (M4 Authority)",
+      verification: "New check",
+      results: "Past results",
       coverage: "Coverage & Traceability (M18 / M19)",
       reports: "Reports & Evidence"
     };
+    const advancedPages = new Set(["projects", "requirements", "code-intel", "coverage", "reports"]);
+    if (advancedPages.has(page)) {
+      const adv = $("nav-advanced");
+      if (adv) adv.open = true;
+    }
     $("page-title").textContent = titles[page] || "SpecTrace";
     $(`page-${page}`).classList.add("active");
 
@@ -85,7 +303,8 @@
     try {
       const h = await api("/api/health");
       csrfToken = h.csrf_token || "";
-      $("health-status").textContent = `● ${h.product} v${h.version} (Local)`;
+      $("health-status").textContent = `● ${h.product} (Local)`;
+      $("health-status").style.color = "var(--ok)";
     } catch {
       $("health-status").textContent = "● Disconnected";
       $("health-status").style.color = "var(--fail)";
@@ -131,29 +350,33 @@
       $("overview-empty").classList.add("hidden");
       $("overview-content").classList.remove("hidden");
       renderProjectDetail(data.project);
-      $("kpi-project-name").textContent = data.project.project_name;
-      $("kpi-specs").textContent = String(data.counts.specs ?? 0);
-      $("kpi-runs").textContent = String(data.counts.runs ?? 0);
 
-      const tbody = $("runs-tbody");
-      tbody.innerHTML = "";
+      const grid = $("recent-cards");
+      grid.innerHTML = "";
       if (!data.recent_runs.length) {
         $("runs-empty").classList.remove("hidden");
-        $("runs-table").classList.add("hidden");
         return;
       }
       $("runs-empty").classList.add("hidden");
-      $("runs-table").classList.remove("hidden");
       for (const r of data.recent_runs) {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td><code>${escapeHtml(r.run_id)}</code></td>
-          <td>${escapeHtml(r.spec_id || "—")}</td>
-          <td><span class="badge ${badgeClass(r.status)}">${escapeHtml(r.status)}</span></td>
-          <td><span class="badge ${badgeClass(r.overall_verdict)}">${escapeHtml(r.overall_verdict)}</span></td>
-          <td>${r.has_assertion_meta ? '<span class="badge ok">Linked</span>' : '<span class="badge warn">None</span>'}</td>
+        const banner = summarizeRunBanner(r);
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `recent-card tone-${banner.tone}`;
+        const when = formatFriendlyDate(r.recorded_at) || "Date unknown";
+        card.innerHTML = `
+          <div class="recent-card-top">
+            <span class="recent-card-title">${escapeHtml(when)}</span>
+            <span class="badge ${banner.tone}">${escapeHtml(banner.title)}</span>
+          </div>
+          <div class="recent-card-counts">${escapeHtml(summarizeRunCounts(r))}</div>
+          <div class="recent-card-meta">${escapeHtml(r.run_id)}</div>
         `;
-        tbody.appendChild(tr);
+        card.addEventListener("click", () => {
+          setPage("results");
+          loadRunsList(r.run_id);
+        });
+        grid.appendChild(card);
       }
     } catch (err) {
       showAlert(err.message);
@@ -661,8 +884,9 @@
       $("res-empty").classList.add("hidden");
       for (const r of data.runs) {
         const opt = document.createElement("option");
+        const banner = summarizeRunBanner(r);
         opt.value = r.run_id;
-        opt.textContent = `${r.run_id} (${r.overall_verdict})`;
+        opt.textContent = `${r.run_id} — ${banner.title}`;
         sel.appendChild(opt);
       }
       const target = selectRunId && data.runs.some((r) => r.run_id === selectRunId)
@@ -680,19 +904,40 @@
     try {
       const run = await api(`/api/runs/${encodeURIComponent(runId)}`);
       $("res-detail").classList.remove("hidden");
+
+      const banner = summarizeRunBanner(run);
+      const bannerEl = $("res-banner");
+      bannerEl.className = `result-banner tone-${banner.tone}`;
+      bannerEl.innerHTML = `
+        <div>
+          <h2>${escapeHtml(banner.title)}</h2>
+          <p>${escapeHtml(banner.desc)}</p>
+        </div>
+        <div class="result-banner-stats">${escapeHtml(summarizeRunCounts(run))}</div>
+      `;
+
+      const plainContainer = $("res-requirements");
+      plainContainer.innerHTML = "";
+      for (const r of run.requirements) {
+        plainContainer.appendChild(renderPlainRuleCard(r));
+      }
+
+      // Technical details (collapsed by default)
       renderKpis("res-kpis", [
         ["Run ID", run.run_id],
-        ["Overall M4 Verdict", run.overall_verdict],
+        ["Spec ID", run.spec_id || "—"],
+        ["Stored M4 Verdict", run.overall_verdict],
         ["Requirements", run.requirements.length],
         ["M19 Sidecar", run.assertion_meta_ref ? "Linked" : "None"],
         ["Model Approval", run.model_approval_verified ? "Verified" : "Not Verified"]
       ]);
 
-      const container = $("res-requirements");
-      container.innerHTML = "";
+      const techContainer = $("res-tech-rules");
+      techContainer.innerHTML = "";
       for (const r of run.requirements) {
         const card = document.createElement("div");
         card.className = "card req-card";
+        card.style.boxShadow = "none";
         const allAssertions = [...r.setup_assertions, ...r.target_assertions];
         const rows = allAssertions
           .map((a) => {
@@ -713,7 +958,7 @@
           ? `<div class="helper" style="margin-top:8px;"><strong>Unmapped Authoritative Claims:</strong> ${escapeHtml(r.unmapped_authoritative_claims.join(", "))}</div>`
           : "";
         const attested = (r.attested_conditions && r.attested_conditions.length)
-          ? `<div class="helper" style="margin-top:8px;"><strong>Attested Conditions (not verified by SpecTrace):</strong><ul>${r.attested_conditions.map((a) => `<li><code>${escapeHtml(a.claim_ref)}</code>: <span class="badge warn">${escapeHtml(a.status_label || `confirmed by reviewer ${a.reviewer_id}, not verified by SpecTrace`)}</span>${a.claim_text ? ` — ${escapeHtml(a.claim_text)}` : ""}</li>`).join("")}</ul></div>`
+          ? `<div class="helper" style="margin-top:8px;"><strong>Attested Conditions:</strong><ul>${r.attested_conditions.map((a) => `<li><code>${escapeHtml(a.claim_ref)}</code>: <span class="badge warn">${escapeHtml(a.status_label || `confirmed by reviewer ${a.reviewer_id}, not verified by SpecTrace`)}</span>${a.claim_text ? ` — ${escapeHtml(a.claim_text)}` : ""}</li>`).join("")}</ul></div>`
           : "";
         card.innerHTML = `
           <h3>
@@ -727,7 +972,7 @@
           ${attested}
           ${unmapped}
         `;
-        container.appendChild(card);
+        techContainer.appendChild(card);
       }
 
       if (run.diagnostics && run.diagnostics.length) {
@@ -990,7 +1235,7 @@
     e.preventDefault();
     clearAlert();
     if (!$("ver-explicit-confirm").checked) {
-      showAlert("Explicit confirmation is required before executing M2 verification.");
+      showAlert("Please confirm before starting the check.");
       return;
     }
     $("ver-loading").classList.remove("hidden");
@@ -1010,9 +1255,10 @@
         })
       });
       lastCreatedRunId = res.run_id;
-      $("ver-success-msg").textContent = `Run '${res.run_id}' completed with M4 overall verdict: ${res.overall_verdict}.`;
+      const banner = summarizeRunBanner(res);
+      $("ver-success-msg").textContent = `Check '${res.run_id}' finished: ${banner.title}.`;
       $("ver-success").classList.remove("hidden");
-      showAlert(`Verification run '${res.run_id}' saved.`, "success");
+      showAlert(`Saved check '${res.run_id}'.`, "success");
     } catch (err) {
       showAlert(err.message);
     } finally {

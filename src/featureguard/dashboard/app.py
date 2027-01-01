@@ -325,6 +325,7 @@ def create_dashboard_app(
                         "spec_id": rec.spec_id,
                         "status": rec.status.value,
                         "overall_verdict": verdict,
+                        **_summarize_run_verdicts(rec),
                         "has_assertion_meta": rec.assertion_meta_ref is not None,
                         "requirement_status_counts": req_counts,
                         "recorded_at": rec.recorded_at.isoformat() if hasattr(rec, "recorded_at") and rec.recorded_at else None,
@@ -811,6 +812,7 @@ def create_dashboard_app(
                         "spec_id": rec.spec_id,
                         "status": rec.status.value,
                         "overall_verdict": verdict,
+                        **_summarize_run_verdicts(rec),
                         "has_assertion_meta": rec.assertion_meta_ref is not None,
                         "recorded_at": (
                             rec.recorded_at.isoformat()
@@ -839,7 +841,8 @@ def create_dashboard_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return _serialize_run_detail(run_id, record)
+        req_texts = _load_matching_requirement_texts(req_svc, root, record)
+        return _serialize_run_detail(run_id, record, requirement_texts=req_texts)
 
     @app.post("/api/coverage/analyze")
     def analyze_coverage_endpoint(payload: CoverageAnalyzePayload) -> dict[str, Any]:
@@ -1040,8 +1043,91 @@ def _serialize_assertion(a: Any) -> dict[str, Any]:
     }
 
 
-def _serialize_run_detail(run_id: str, rec: Any) -> dict[str, Any]:
+def _summarize_run_verdicts(rec: Any) -> dict[str, Any]:
+    """Compute read-only presentation summary without changing stored M4 verdicts."""
     report = rec.verification_report
+    counts: dict[str, int] = {
+        "pass": 0,
+        "fail": 0,
+        "insufficient_evidence": 0,
+        "blocked_by_spec": 0,
+        "not_evaluable": 0,
+    }
+    if report is None:
+        return {
+            "verdict_counts": counts,
+            "requirement_count": 0,
+            "all_rules_pass": False,
+        }
+    rvs = list(report.requirement_results)
+    for rv in rvs:
+        key = rv.verdict.value
+        counts[key] = counts.get(key, 0) + 1
+    gvs = list(getattr(report, "global_invariant_results", ()))
+    all_rules_pass = (
+        report.overall_verdict.value == "pass"
+        and bool(rvs)
+        and all(rv.verdict.value == "pass" for rv in rvs)
+        and all(gv.verdict.value == "pass" for gv in gvs)
+    )
+    return {
+        "verdict_counts": counts,
+        "requirement_count": len(rvs),
+        "all_rules_pass": all_rules_pass,
+    }
+
+
+def _load_matching_requirement_texts(
+    req_svc: RequirementReviewService,
+    root: Path,
+    record: Any,
+) -> dict[str, str]:
+    """Return original requirement texts only if a saved spec matches this run's ID and hashes."""
+    target_spec_id = getattr(record, "spec_id", None)
+    if not target_spec_id:
+        return {}
+    report = getattr(record, "verification_report", None)
+    rec_hashes = tuple(getattr(record, "spec_hashes", ()) or ())
+    expected_hashes: tuple[str, str] | None = None
+    if len(rec_hashes) == 2 and all(rec_hashes):
+        expected_hashes = (str(rec_hashes[0]), str(rec_hashes[1]))
+    elif report is not None and getattr(report, "original_text_sha256", None) and getattr(report, "normalized_text_sha256", None):
+        expected_hashes = (str(report.original_text_sha256), str(report.normalized_text_sha256))
+    if expected_hashes is None:
+        return {}
+
+    try:
+        artifacts = [a for a in req_svc.list_specs(root) if not a.name.endswith("_source")]
+    except ServiceError:
+        return {}
+
+    for art in artifacts:
+        try:
+            spec = req_svc.load_spec(root, art.name)
+        except ServiceError:
+            continue
+        if spec.spec_id != target_spec_id:
+            continue
+        if (str(spec.original_text_sha256), str(spec.normalized_text_sha256)) != expected_hashes:
+            continue
+        out: dict[str, str] = {}
+        for req in spec.requirements:
+            span = getattr(req, "source_span", None)
+            excerpt = getattr(span, "excerpt", None)
+            if isinstance(excerpt, str) and excerpt.strip():
+                out[req.requirement_id] = excerpt.strip()
+        return out
+    return {}
+
+
+def _serialize_run_detail(
+    run_id: str,
+    rec: Any,
+    *,
+    requirement_texts: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    report = rec.verification_report
+    verdict_summary = _summarize_run_verdicts(rec)
     requirements: list[dict[str, Any]] = []
     if report is not None:
         for rv in report.requirement_results:
@@ -1049,6 +1135,7 @@ def _serialize_run_detail(run_id: str, rec: Any) -> dict[str, Any]:
                 {
                     "requirement_id": rv.requirement_id,
                     "title": rv.title,
+                    "original_text": requirement_texts.get(rv.requirement_id) if requirement_texts else None,
                     "spec_status": rv.spec_status.value,
                     "verdict": rv.verdict.value,
                     "implementation_status": rv.implementation_status.value,
@@ -1076,6 +1163,7 @@ def _serialize_run_detail(run_id: str, rec: Any) -> dict[str, Any]:
         "run_id": run_id,
         "workflow_id": rec.workflow_id,
         "spec_id": rec.spec_id,
+        **verdict_summary,
         "status": rec.status.value,
         "verdict_authority": "M4 Independent Verification Oracle",
         "overall_verdict": report.overall_verdict.value if report is not None else "none",
